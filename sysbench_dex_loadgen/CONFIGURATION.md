@@ -1,0 +1,75 @@
+# Configuration Guide
+
+## Precedence
+
+Configuration resolves in this order:
+
+1. Built-in script defaults
+2. Selected `--profile`
+3. Explicit CLI flags
+
+`--profile` is required in practice because it sets the intended dataset scale. `tiny` is the default profile.
+
+## Profiles
+
+| Profile | token_count | pool_count | swap_count | wallet_count | event_count | history_hours | candle_interval_min |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `tiny` | 32 | 48 | 5000 | 500 | 100 | 6 | 5 |
+| `demo` | 128 | 192 | 50000 | 5000 | 1000 | 24 | 5 |
+| `target` | 256 | 384 | 200000 | 20000 | 5000 | 48 | 5 |
+| `large` | 512 | 768 | 500000 | 50000 | 10000 | 72 | 5 |
+
+## Common Seed Options
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--profile` | `tiny` | Built-in scale preset |
+| `--token-count` | profile value | Token rows to seed |
+| `--pool-count` | profile value | Pool rows to seed |
+| `--swap-count` | profile value | Historical swap rows to seed |
+| `--wallet-count` | profile value | Max derived wallet profiles |
+| `--event-count` | profile value | Max derived DeFi events |
+| `--history-hours` | profile value | Historical candle window |
+| `--candle-interval-min` | profile value | Candle granularity in minutes |
+| `--insert-batch-size` | `500` | Batch size for seed inserts |
+| `--seed` | `0` | Fixed RNG seed. `0` uses current time |
+| `--dry-run` | `false` | Print resolved config without writing data |
+
+## Live Workload Options
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--live-batch-size` | `100` | Target live write batch size |
+| `--threads` | sysbench default | Concurrent workload threads |
+| `--events` | sysbench default | Total live events to execute |
+| `--time` | sysbench default | Upper bound in seconds |
+
+For direct `sysbench ... run_live.lua` usage, pass `--events` explicitly. The wrapper script adds a large fallback `--events` value when omitted so `--time` can act as the stopping condition.
+
+## Examples
+
+Seed a tiny dataset with an override:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=tiny \
+  --swap-count=20000 \
+  run
+```
+
+Run live traffic for one minute through the wrapper:
+
+```bash
+./sysbench_dex_loadgen/run.sh live \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=tiny \
+  --threads=2 \
+  --time=60
+```

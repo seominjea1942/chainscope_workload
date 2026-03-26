@@ -1,0 +1,17 @@
+# Planning artifacts not intended for version control
+docs/plans/
+
+# Local secrets and connection overrides
+.env
+.env.*
+
+# OS and editor noise
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Local runtime artifacts
+*.log
+*.sqlite
+*.db

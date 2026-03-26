@@ -1,0 +1,45 @@
+#!/usr/bin/env sysbench
+
+local source = debug.getinfo(1, "S").source
+local root = source:match("^@(.*/)") or "./"
+package.path = table.concat({
+  root .. "?.lua",
+  root .. "lib/?.lua",
+  package.path,
+}, ";")
+
+local config = require("config")
+local derive = require("derive")
+local history = require("history")
+
+sysbench.cmdline.options = config.live_options()
+
+local cfg
+local con
+local state
+
+function thread_init()
+  cfg = config.resolve()
+  config.validate(cfg)
+
+  local drv = sysbench.sql.driver()
+  con = drv:connect()
+  state = history.build_live_state(cfg, sysbench.tid or 0)
+  history.assert_live_ready(con)
+end
+
+function event()
+  state.event_counter = state.event_counter + 1
+  history.append_recent_swaps(con, cfg, state)
+  history.append_recent_candles(con, cfg, state)
+
+  if state.is_coordinator and state.event_counter % state.derive_every == 0 then
+    derive.refresh_live_tables(con, cfg)
+  end
+end
+
+function thread_done()
+  if con then
+    con:disconnect()
+  end
+end
