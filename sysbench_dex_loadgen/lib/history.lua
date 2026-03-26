@@ -1,0 +1,470 @@
+local random = require("random")
+
+local M = {}
+
+local function clamp(value, min_value, max_value)
+  if value < min_value then
+    return min_value
+  end
+
+  if value > max_value then
+    return max_value
+  end
+
+  return value
+end
+
+local function sql_quote(value)
+  local text = tostring(value)
+  text = text:gsub("\\", "\\\\")
+  text = text:gsub("'", "''")
+  return "'" .. text .. "'"
+end
+
+local function utc_datetime(epoch)
+  return os.date("!%Y-%m-%d %H:%M:%S", epoch)
+end
+
+local function pool_numeric_id(pool)
+  return tonumber(tostring(pool.address):match("(%d+)$")) or 1
+end
+
+local function candle_count(cfg)
+  local interval_seconds = math.max(60, cfg.candle_interval_min * 60)
+  return math.max(1, math.floor((cfg.history_hours * 3600) / interval_seconds))
+end
+
+local function aligned_end_epoch(cfg)
+  local interval_seconds = cfg.candle_interval_min * 60
+  local end_epoch = os.time()
+  return end_epoch - (end_epoch % interval_seconds)
+end
+
+local function history_window(cfg, end_epoch)
+  local interval_seconds = cfg.candle_interval_min * 60
+  local total = candle_count(cfg)
+  return end_epoch - (total * interval_seconds), interval_seconds, total
+end
+
+local function price_shape(pool, progress, step_index)
+  local pool_id = pool_numeric_id(pool)
+  local base_price = tonumber(pool.price_usd) or 1.0
+  local amplitude = clamp(0.003 + (tonumber(pool.volatility_score) or 0.2) * 0.045, 0.003, 0.06)
+  local normalized_progress = clamp(progress, 0, 1)
+  local damping = 1 - normalized_progress
+  local wave = math.sin(((pool_id * 13) + (step_index * 7)) * 0.31)
+  local close_price = base_price * (1 + (wave * amplitude * damping))
+  local span = clamp(amplitude * (0.8 + math.abs(wave) * 0.6), 0.0025, 0.08)
+  local volume_multiplier = 0.65 + (((pool_id + step_index) % 9) * 0.08)
+  return close_price, span, volume_multiplier
+end
+
+local function build_candles_for_pool(pool, cfg, end_epoch)
+  local candles = {}
+  local start_epoch, interval_seconds, total = history_window(cfg, end_epoch)
+  local base_price = tonumber(pool.price_usd) or 1.0
+  local base_volume = math.max(100.0, tonumber(pool.volume_24h_usd) or 1000.0)
+  local intervals_per_day = math.max(1, math.floor(1440 / cfg.candle_interval_min))
+  local previous_close = base_price
+
+  for index = 1, total do
+    local progress = total == 1 and 1 or ((index - 1) / (total - 1))
+    local close_price, span, volume_multiplier = price_shape(pool, progress, index)
+    local open_price = previous_close
+    local high_price = math.max(open_price, close_price) * (1 + span)
+    local low_price = math.min(open_price, close_price) * math.max(0.05, 1 - span)
+    local candle_start = start_epoch + ((index - 1) * interval_seconds)
+
+    candles[#candles + 1] = {
+      pool_address = pool.address,
+      candle_start = utc_datetime(candle_start),
+      interval_min = cfg.candle_interval_min,
+      open_price_usd = open_price,
+      high_price_usd = high_price,
+      low_price_usd = low_price,
+      close_price_usd = close_price,
+      volume_usd = (base_volume / intervals_per_day) * volume_multiplier,
+      created_at = utc_datetime(candle_start),
+    }
+
+    previous_close = close_price
+  end
+
+  return candles
+end
+
+local function flush_batch(con, batch)
+  if #batch == 0 then
+    return
+  end
+
+  con:query(
+    "INSERT INTO price_history " ..
+      "(pool_address, candle_start, interval_min, open_price_usd, high_price_usd, low_price_usd, close_price_usd, volume_usd, created_at) VALUES " ..
+      table.concat(batch, ",")
+  )
+end
+
+local function make_wallet_address(index)
+  return string.format("wallet_%06d", index)
+end
+
+local function build_wallets(cfg)
+  local wallets = {}
+  local wallet_count = math.max(10, cfg.wallet_count or 10)
+  local whale_limit = math.max(1, math.floor(wallet_count * cfg.whale_wallet_ratio))
+  local bot_limit = whale_limit + math.max(1, math.floor(wallet_count * cfg.bot_wallet_ratio))
+  local smart_limit = math.max(bot_limit + 1, math.floor(wallet_count * 0.20))
+  local active_limit = math.max(smart_limit + 1, math.floor(wallet_count * 0.45))
+
+  for index = 1, wallet_count do
+    local persona
+    local activity_weight
+    local size_multiplier
+    local rank_factor = 1 / (1 + ((index - 1) * 0.035))
+
+    if index <= whale_limit then
+      persona = "whale"
+      activity_weight = 1.35 * rank_factor
+      size_multiplier = 18.0
+    elseif index <= bot_limit then
+      persona = "bot"
+      activity_weight = 3.40 * rank_factor
+      size_multiplier = 0.85
+    elseif index <= smart_limit then
+      persona = "smart_money"
+      activity_weight = 1.80 * rank_factor
+      size_multiplier = 4.50
+    elseif index <= active_limit then
+      persona = "active_trader"
+      activity_weight = 2.40 * rank_factor
+      size_multiplier = 1.75
+    else
+      persona = "retail"
+      activity_weight = 1.00 * rank_factor
+      size_multiplier = 0.70
+    end
+
+    wallets[#wallets + 1] = {
+      address = make_wallet_address(index),
+      persona = persona,
+      activity_weight = activity_weight,
+      size_multiplier = size_multiplier,
+    }
+  end
+
+  return wallets
+end
+
+local function sample_trade_usd_value(rng, wallet, pool)
+  local liquidity_usd = math.max(1000.0, tonumber(pool.liquidity_usd) or 1000.0)
+  local heat_score = math.max(0.2, tonumber(pool.heat_score) or 0.2)
+  local base_value = 80 + (rng:uniform() * 240)
+  local liquidity_cap = liquidity_usd * 0.02
+
+  if wallet.persona == "whale" then
+    base_value = 6000 + (rng:uniform() * 24000)
+  elseif wallet.persona == "smart_money" then
+    base_value = 900 + (rng:uniform() * 4200)
+  elseif wallet.persona == "active_trader" then
+    base_value = 180 + (rng:uniform() * 950)
+  elseif wallet.persona == "bot" then
+    base_value = 60 + (rng:uniform() * 280)
+  end
+
+  return clamp(base_value * (0.85 + (heat_score * 0.35)), 25, math.max(250, liquidity_cap))
+end
+
+local function flush_swap_batch(con, batch)
+  if #batch == 0 then
+    return
+  end
+
+  con:query(
+    "INSERT INTO swap_transactions " ..
+      "(tx_id, pool_address, trader_wallet, side, amount_in, amount_out, price_usd, usd_value, block_time, created_at) VALUES " ..
+      table.concat(batch, ",")
+  )
+end
+
+function M.seed_price_history(con, pools, cfg)
+  local inserted = 0
+  local batch = {}
+  local end_epoch = aligned_end_epoch(cfg)
+
+  con:query("DELETE FROM price_history")
+
+  for _, pool in ipairs(pools) do
+    local candles = build_candles_for_pool(pool, cfg, end_epoch)
+    for _, candle in ipairs(candles) do
+      batch[#batch + 1] = string.format(
+        "(%s, %s, %d, %.10f, %.10f, %.10f, %.10f, %.2f, %s)",
+        sql_quote(candle.pool_address),
+        sql_quote(candle.candle_start),
+        candle.interval_min,
+        candle.open_price_usd,
+        candle.high_price_usd,
+        candle.low_price_usd,
+        candle.close_price_usd,
+        candle.volume_usd,
+        sql_quote(candle.created_at)
+      )
+      inserted = inserted + 1
+
+      if #batch >= cfg.insert_batch_size then
+        flush_batch(con, batch)
+        batch = {}
+      end
+    end
+  end
+
+  flush_batch(con, batch)
+  return inserted
+end
+
+function M.seed_swaps(con, pools, cfg)
+  local inserted = 0
+  local batch = {}
+  local rng = random.new(cfg.seed)
+  local pool_picker = random.build_weighted_picker(pools, function(pool)
+    return math.max(0.1, tonumber(pool.heat_score) or 0.1) * (1 + ((tonumber(pool.volume_24h_usd) or 0) / 500000.0))
+  end)
+  local wallets = build_wallets(cfg)
+  local wallet_picker = random.build_weighted_picker(wallets, function(wallet)
+    return wallet.activity_weight
+  end)
+  local end_epoch = aligned_end_epoch(cfg)
+  local start_epoch, _, total_candles = history_window(cfg, end_epoch)
+  local history_span = math.max(1, end_epoch - start_epoch)
+
+  con:query("DELETE FROM swap_transactions")
+
+  for index = 1, cfg.swap_count do
+    local pool = pool_picker(rng)
+    local wallet = wallet_picker(rng)
+    local side = rng:uniform() < 0.5 and "buy" or "sell"
+    local progress = rng:uniform()
+    local candle_index = math.max(1, math.min(total_candles, math.floor(progress * math.max(1, total_candles - 1)) + 1))
+    local price_usd = price_shape(pool, progress, candle_index)
+    local usd_value = sample_trade_usd_value(rng, wallet, pool)
+    local fee_multiplier = 0.997
+    local amount_in
+    local amount_out
+    local block_epoch = start_epoch + math.floor(progress * history_span)
+
+    if side == "buy" then
+      amount_in = usd_value
+      amount_out = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
+    else
+      amount_in = usd_value / math.max(price_usd, 0.00000001)
+      amount_out = usd_value * fee_multiplier
+    end
+
+    batch[#batch + 1] = string.format(
+      "(%s, %s, %s, %s, %.10f, %.10f, %.10f, %.2f, %s, %s)",
+      sql_quote(string.format("swap_%08d", index)),
+      sql_quote(pool.address),
+      sql_quote(wallet.address),
+      sql_quote(side),
+      amount_in,
+      amount_out,
+      price_usd,
+      usd_value,
+      sql_quote(utc_datetime(block_epoch)),
+      sql_quote(utc_datetime(block_epoch))
+    )
+    inserted = inserted + 1
+
+    if #batch >= cfg.insert_batch_size then
+      flush_swap_batch(con, batch)
+      batch = {}
+    end
+  end
+
+  flush_swap_batch(con, batch)
+  return inserted
+end
+
+local function build_live_pools(cfg)
+  local pools = {}
+  local hot_cutoff = math.max(1, math.floor(cfg.pool_count * cfg.hot_pool_ratio))
+  local mid_cutoff = math.max(hot_cutoff + 1, math.floor(cfg.pool_count * 0.40))
+
+  for index = 1, cfg.pool_count do
+    local heat_base
+    if index <= hot_cutoff then
+      heat_base = 1.00 + (cfg.top_pool_volume_share * 0.55)
+    elseif index <= mid_cutoff then
+      heat_base = 0.70
+    else
+      heat_base = 0.38
+    end
+
+    local liquidity_usd = 60000 + (index * 12000)
+    local volume_24h_usd = liquidity_usd * (0.10 + (heat_base * 0.14))
+
+    pools[#pools + 1] = {
+      address = string.format("pool_%05d", index),
+      price_usd = math.max(0.000001, 0.25 + (((index * 7) % 31) * 0.17)),
+      liquidity_usd = liquidity_usd,
+      volume_24h_usd = volume_24h_usd,
+      heat_score = clamp(heat_base + (((index * 5) % 11) * 0.035), 0.18, 1.45),
+      volatility_score = clamp(0.18 + (((index * 9) % 15) * 0.035), 0.18, 0.95),
+    }
+  end
+
+  return pools
+end
+
+local function recent_progress(rng)
+  return clamp(0.88 + (rng:uniform() * 0.12), 0, 1)
+end
+
+local function sample_unique_pools(state, count)
+  local selected = {}
+  local pools = {}
+  local attempts = 0
+  local target = math.min(count, #state.pools)
+
+  while #pools < target and attempts < (target * 6) do
+    local pool = state.pool_picker(state.rng)
+    if not selected[pool.address] then
+      selected[pool.address] = true
+      pools[#pools + 1] = pool
+    end
+    attempts = attempts + 1
+  end
+
+  return pools
+end
+
+function M.build_live_state(cfg, thread_id)
+  local pools = build_live_pools(cfg)
+  local wallets = build_wallets(cfg)
+  local effective_swap_batch = math.max(1, math.min(cfg.live_batch_size, 5))
+  local effective_candle_batch = math.max(1, math.min(math.ceil(cfg.live_batch_size / 3), 4))
+
+  return {
+    cfg = cfg,
+    rng = random.new((cfg.seed or 0) + ((thread_id or 0) * 7919)),
+    pools = pools,
+    wallets = wallets,
+    pool_picker = random.build_weighted_picker(pools, function(pool, index)
+      local hot_bonus = index <= math.max(1, math.floor(#pools * cfg.hot_pool_ratio)) and 1.35 or 0.80
+      return math.max(0.1, pool.heat_score * hot_bonus)
+    end),
+    wallet_picker = random.build_weighted_picker(wallets, function(wallet)
+      return wallet.activity_weight
+    end),
+    thread_id = thread_id or 0,
+    tx_counter = 0,
+    candle_counter = 0,
+    event_counter = 0,
+    swap_batch_size = effective_swap_batch,
+    candle_batch_size = effective_candle_batch,
+    derive_every = math.max(8, math.floor(40 / effective_swap_batch)),
+    is_coordinator = (thread_id or 0) == 0,
+  }
+end
+
+function M.assert_live_ready(con)
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM pools")) or 0) > 0, "pools table is empty; run prepare_full.lua first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run prepare_full.lua first")
+end
+
+function M.append_recent_swaps(con, cfg, state)
+  local batch = {}
+  local now = os.time()
+
+  for _ = 1, state.swap_batch_size do
+    local pool = state.pool_picker(state.rng)
+    local wallet = state.wallet_picker(state.rng)
+    local side = state.rng:uniform() < 0.5 and "buy" or "sell"
+    local progress = recent_progress(state.rng)
+    local price_usd = price_shape(pool, progress, state.tx_counter + 1)
+    local usd_value = sample_trade_usd_value(state.rng, wallet, pool)
+    local fee_multiplier = 0.997
+    local amount_in
+    local amount_out
+    local block_epoch = now - state.rng:integer(0, math.max(1, (cfg.candle_interval_min * 60) - 1))
+
+    if side == "buy" then
+      amount_in = usd_value
+      amount_out = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
+    else
+      amount_in = usd_value / math.max(price_usd, 0.00000001)
+      amount_out = usd_value * fee_multiplier
+    end
+
+    state.tx_counter = state.tx_counter + 1
+    batch[#batch + 1] = string.format(
+      "(%s, %s, %s, %s, %.10f, %.10f, %.10f, %.2f, %s, %s)",
+      sql_quote(string.format("live_t%02d_%d_%08d", state.thread_id, now, state.tx_counter)),
+      sql_quote(pool.address),
+      sql_quote(wallet.address),
+      sql_quote(side),
+      amount_in,
+      amount_out,
+      price_usd,
+      usd_value,
+      sql_quote(utc_datetime(block_epoch)),
+      sql_quote(utc_datetime(block_epoch))
+    )
+  end
+
+  flush_swap_batch(con, batch)
+  return #batch
+end
+
+function M.append_recent_candles(con, cfg, state)
+  local interval_seconds = math.max(60, cfg.candle_interval_min * 60)
+  local candle_epoch = os.time()
+  local candle_start_epoch = candle_epoch - (candle_epoch % interval_seconds)
+  local pools = sample_unique_pools(state, state.candle_batch_size)
+  local values = {}
+
+  for _, pool in ipairs(pools) do
+    local progress = recent_progress(state.rng)
+    local close_price, span, volume_multiplier = price_shape(pool, progress, state.candle_counter + 1)
+    local open_price = close_price * (1 + ((state.rng:uniform() - 0.5) * 0.02))
+    local high_price = math.max(open_price, close_price) * (1 + span)
+    local low_price = math.min(open_price, close_price) * math.max(0.05, 1 - span)
+    local intervals_per_day = math.max(1, math.floor(1440 / cfg.candle_interval_min))
+    local volume_usd = math.max(50.0, (pool.volume_24h_usd / intervals_per_day) * volume_multiplier * 0.40)
+
+    state.candle_counter = state.candle_counter + 1
+    values[#values + 1] = string.format(
+      "(%s, %s, %d, %.10f, %.10f, %.10f, %.10f, %.2f, %s)",
+      sql_quote(pool.address),
+      sql_quote(utc_datetime(candle_start_epoch)),
+      cfg.candle_interval_min,
+      open_price,
+      high_price,
+      low_price,
+      close_price,
+      volume_usd,
+      sql_quote(utc_datetime(candle_start_epoch))
+    )
+  end
+
+  if #values == 0 then
+    return 0
+  end
+
+  con:query(
+    "INSERT INTO price_history " ..
+      "(pool_address, candle_start, interval_min, open_price_usd, high_price_usd, low_price_usd, close_price_usd, volume_usd, created_at) VALUES " ..
+      table.concat(values, ",") ..
+      " ON DUPLICATE KEY UPDATE " ..
+      "open_price_usd=VALUES(open_price_usd), " ..
+      "high_price_usd=VALUES(high_price_usd), " ..
+      "low_price_usd=VALUES(low_price_usd), " ..
+      "close_price_usd=VALUES(close_price_usd), " ..
+      "volume_usd=VALUES(volume_usd), " ..
+      "created_at=VALUES(created_at)"
+  )
+
+  return #values
+end
+
+return M
