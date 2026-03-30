@@ -1,5 +1,6 @@
 # Planning artifacts not intended for version control
 docs/plans/
+.worktrees/
 
 # Local secrets and connection overrides
 .env
