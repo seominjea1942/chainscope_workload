@@ -15,6 +15,7 @@ fi
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 
 "${MYSQL[@]}" "$DB" <<'SQL'
+DROP TABLE IF EXISTS pool_stats_live;
 DROP TABLE IF EXISTS defi_events;
 DROP TABLE IF EXISTS wallet_profiles;
 DROP TABLE IF EXISTS swap_transactions;
@@ -40,8 +41,12 @@ SELECT COUNT(*) = 0
 FROM swap_transactions st
 LEFT JOIN pools p ON st.pool_address = p.address
 WHERE p.address IS NULL;
+SELECT COUNT(*) > 0
+FROM swap_transactions
+WHERE signature IS NOT NULL AND dex IS NOT NULL AND base_amount IS NOT NULL AND quote_amount IS NOT NULL;
 SQL
 ))
 
 test "${results[0]}" = "1"
 test "${results[1]}" = "1"
+test "${results[2]}" = "1"

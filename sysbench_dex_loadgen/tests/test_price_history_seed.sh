@@ -15,6 +15,7 @@ fi
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 
 "${MYSQL[@]}" "$DB" <<'SQL'
+DROP TABLE IF EXISTS pool_stats_live;
 DROP TABLE IF EXISTS defi_events;
 DROP TABLE IF EXISTS wallet_profiles;
 DROP TABLE IF EXISTS swap_transactions;
@@ -39,8 +40,12 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
 results=($("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT COUNT(*) > 0 FROM price_history;
 SELECT COUNT(DISTINCT pool_address) = 50 FROM price_history;
+SELECT COUNT(*) > 0
+FROM price_history
+WHERE timestamp IS NOT NULL AND open IS NOT NULL AND close IS NOT NULL;
 SQL
 ))
 
 test "${results[0]}" = "1"
 test "${results[1]}" = "1"
+test "${results[2]}" = "1"

@@ -15,6 +15,7 @@ fi
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 
 "${MYSQL[@]}" "$DB" <<'SQL'
+DROP TABLE IF EXISTS pool_stats_live;
 DROP TABLE IF EXISTS defi_events;
 DROP TABLE IF EXISTS wallet_profiles;
 DROP TABLE IF EXISTS swap_transactions;
@@ -34,6 +35,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   run >/dev/null
 
 before="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
+before_stats="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM pool_stats_live')"
 
 sysbench sysbench_dex_loadgen/run_live.lua \
   --mysql-host="$HOST" \
@@ -48,5 +50,7 @@ sysbench sysbench_dex_loadgen/run_live.lua \
   run >/dev/null
 
 after="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
+after_stats="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM pool_stats_live')"
 
 test "$after" -gt "$before"
+test "$after_stats" -gt "0"

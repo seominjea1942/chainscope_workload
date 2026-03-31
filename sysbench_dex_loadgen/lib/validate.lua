@@ -83,7 +83,7 @@ local checks = {
         sql = [[
           SELECT COUNT(*)
           FROM wallet_profiles wp
-          LEFT JOIN swap_transactions st ON st.trader_wallet = wp.wallet_address
+          LEFT JOIN swap_transactions st ON st.trader_wallet = wp.address
           WHERE st.trader_wallet IS NULL
         ]],
       },

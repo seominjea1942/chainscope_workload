@@ -15,6 +15,7 @@ fi
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 
 "${MYSQL[@]}" "$DB" <<'SQL'
+DROP TABLE IF EXISTS pool_stats_live;
 DROP TABLE IF EXISTS defi_events;
 DROP TABLE IF EXISTS wallet_profiles;
 DROP TABLE IF EXISTS swap_transactions;
@@ -36,14 +37,20 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
 
 results=($("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT COUNT(*) > 0 FROM wallet_profiles;
+SELECT COUNT(*) > 0 FROM pool_stats_live;
 SELECT COUNT(*) > 0 FROM defi_events;
 SELECT COUNT(*) = 0
 FROM defi_events e
 LEFT JOIN pools p ON e.pool_address = p.address
 WHERE e.pool_address IS NOT NULL AND p.address IS NULL;
+SELECT COUNT(*) = 0
+FROM defi_events
+WHERE event_type NOT IN ('swap','whale','large_trade','smart_money','liquidity_add','liquidity_remove','new_pool');
 SQL
 ))
 
 test "${results[0]}" = "1"
 test "${results[1]}" = "1"
 test "${results[2]}" = "1"
+test "${results[3]}" = "1"
+test "${results[4]}" = "1"

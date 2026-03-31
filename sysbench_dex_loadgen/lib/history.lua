@@ -1,4 +1,5 @@
 local random = require("random")
+local reference = require("reference")
 
 local M = {}
 
@@ -21,15 +22,28 @@ local function sql_quote(value)
   return "'" .. text .. "'"
 end
 
-local function utc_datetime(epoch)
-  return os.date("!%Y-%m-%d %H:%M:%S", epoch)
-end
-
 local function pool_numeric_id(pool)
   if pool.numeric_seed ~= nil then
     return tonumber(pool.numeric_seed) or 1
   end
   return tonumber(tostring(pool.address):match("(%d+)$")) or 1
+end
+
+local function pool_volatility_hint(pool)
+  if pool.volatility_hint ~= nil then
+    return tonumber(pool.volatility_hint) or 0.2
+  end
+  return clamp(math.abs(tonumber(pool.price_change_24h) or 0) / 100.0, 0.12, 0.95)
+end
+
+local function pool_activity_hint(pool)
+  if pool.heat_score ~= nil then
+    return tonumber(pool.heat_score) or 0.3
+  end
+
+  local liquidity = math.max(1000.0, tonumber(pool.liquidity_usd) or 1000.0)
+  local volume = math.max(100.0, tonumber(pool.volume_24h) or 100.0)
+  return clamp(0.15 + ((volume / liquidity) * 1.1), 0.15, 1.45)
 end
 
 local function candle_count(cfg)
@@ -52,7 +66,7 @@ end
 local function price_shape(pool, progress, step_index)
   local pool_id = pool_numeric_id(pool)
   local base_price = tonumber(pool.price_usd) or 1.0
-  local amplitude = clamp(0.003 + (tonumber(pool.volatility_score) or 0.2) * 0.045, 0.003, 0.06)
+  local amplitude = clamp(0.003 + pool_volatility_hint(pool) * 0.045, 0.003, 0.06)
   local normalized_progress = clamp(progress, 0, 1)
   local damping = 1 - normalized_progress
   local wave = math.sin(((pool_id * 13) + (step_index * 7)) * 0.31)
@@ -66,7 +80,7 @@ local function build_candles_for_pool(pool, cfg, end_epoch)
   local candles = {}
   local start_epoch, interval_seconds, total = history_window(cfg, end_epoch)
   local base_price = tonumber(pool.price_usd) or 1.0
-  local base_volume = math.max(100.0, tonumber(pool.volume_24h_usd) or 1000.0)
+  local base_volume = math.max(100.0, tonumber(pool.volume_24h) or 1000.0)
   local intervals_per_day = math.max(1, math.floor(1440 / cfg.candle_interval_min))
   local previous_close = base_price
 
@@ -80,14 +94,12 @@ local function build_candles_for_pool(pool, cfg, end_epoch)
 
     candles[#candles + 1] = {
       pool_address = pool.address,
-      candle_start = utc_datetime(candle_start),
-      interval_min = cfg.candle_interval_min,
-      open_price_usd = open_price,
-      high_price_usd = high_price,
-      low_price_usd = low_price,
-      close_price_usd = close_price,
-      volume_usd = (base_volume / intervals_per_day) * volume_multiplier,
-      created_at = utc_datetime(candle_start),
+      timestamp = candle_start,
+      open = open_price,
+      high = high_price,
+      low = low_price,
+      close = close_price,
+      volume = (base_volume / intervals_per_day) * volume_multiplier,
     }
 
     previous_close = close_price
@@ -103,7 +115,7 @@ local function flush_batch(con, batch)
 
   con:query(
     "INSERT INTO price_history " ..
-      "(pool_address, candle_start, interval_min, open_price_usd, high_price_usd, low_price_usd, close_price_usd, volume_usd, created_at) VALUES " ..
+      "(pool_address, timestamp, open, high, low, close, volume) VALUES " ..
       table.concat(batch, ",")
   )
 end
@@ -161,7 +173,7 @@ end
 
 local function sample_trade_usd_value(rng, wallet, pool)
   local liquidity_usd = math.max(1000.0, tonumber(pool.liquidity_usd) or 1000.0)
-  local heat_score = math.max(0.2, tonumber(pool.heat_score) or 0.2)
+  local activity_score = math.max(0.2, pool_activity_hint(pool))
   local base_value = 80 + (rng:uniform() * 240)
   local liquidity_cap = liquidity_usd * 0.02
 
@@ -175,7 +187,7 @@ local function sample_trade_usd_value(rng, wallet, pool)
     base_value = 60 + (rng:uniform() * 280)
   end
 
-  return clamp(base_value * (0.85 + (heat_score * 0.35)), 25, math.max(250, liquidity_cap))
+  return clamp(base_value * (0.85 + (activity_score * 0.35)), 25, math.max(250, liquidity_cap))
 end
 
 local function flush_swap_batch(con, batch)
@@ -185,7 +197,7 @@ local function flush_swap_batch(con, batch)
 
   con:query(
     "INSERT INTO swap_transactions " ..
-      "(tx_id, pool_address, trader_wallet, side, amount_in, amount_out, price_usd, usd_value, block_time, created_at) VALUES " ..
+      "(signature, timestamp, pool_address, dex, side, base_amount, quote_amount, usd_value, trader_wallet) VALUES " ..
       table.concat(batch, ",")
   )
 end
@@ -201,16 +213,14 @@ function M.seed_price_history(con, pools, cfg)
     local candles = build_candles_for_pool(pool, cfg, end_epoch)
     for _, candle in ipairs(candles) do
       batch[#batch + 1] = string.format(
-        "(%s, %s, %d, %.10f, %.10f, %.10f, %.10f, %.2f, %s)",
+        "(%s, %d, %.10f, %.10f, %.10f, %.10f, %.2f)",
         sql_quote(candle.pool_address),
-        sql_quote(candle.candle_start),
-        candle.interval_min,
-        candle.open_price_usd,
-        candle.high_price_usd,
-        candle.low_price_usd,
-        candle.close_price_usd,
-        candle.volume_usd,
-        sql_quote(candle.created_at)
+        candle.timestamp,
+        candle.open,
+        candle.high,
+        candle.low,
+        candle.close,
+        candle.volume
       )
       inserted = inserted + 1
 
@@ -230,7 +240,7 @@ function M.seed_swaps(con, pools, cfg)
   local batch = {}
   local rng = random.new(cfg.seed)
   local pool_picker = random.build_weighted_picker(pools, function(pool)
-    return math.max(0.1, tonumber(pool.heat_score) or 0.1) * (1 + ((tonumber(pool.volume_24h_usd) or 0) / 500000.0))
+    return math.max(0.1, pool_activity_hint(pool)) * (1 + ((tonumber(pool.volume_24h) or 0) / 500000.0))
   end)
   local wallets = build_wallets(cfg)
   local wallet_picker = random.build_weighted_picker(wallets, function(wallet)
@@ -251,30 +261,29 @@ function M.seed_swaps(con, pools, cfg)
     local price_usd = price_shape(pool, progress, candle_index)
     local usd_value = sample_trade_usd_value(rng, wallet, pool)
     local fee_multiplier = 0.997
-    local amount_in
-    local amount_out
+    local base_amount
+    local quote_amount
     local block_epoch = start_epoch + math.floor(progress * history_span)
 
     if side == "buy" then
-      amount_in = usd_value
-      amount_out = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
+      quote_amount = usd_value
+      base_amount = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
     else
-      amount_in = usd_value / math.max(price_usd, 0.00000001)
-      amount_out = usd_value * fee_multiplier
+      base_amount = usd_value / math.max(price_usd, 0.00000001)
+      quote_amount = usd_value * fee_multiplier
     end
 
     batch[#batch + 1] = string.format(
-      "(%s, %s, %s, %s, %.10f, %.10f, %.10f, %.2f, %s, %s)",
+      "(%s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
       sql_quote(string.format("swap_%08d", index)),
+      block_epoch,
       sql_quote(pool.address),
-      sql_quote(wallet.address),
+      sql_quote(pool.dex or reference.dex_names[1]),
       sql_quote(side),
-      amount_in,
-      amount_out,
-      price_usd,
+      base_amount,
+      quote_amount,
       usd_value,
-      sql_quote(utc_datetime(block_epoch)),
-      sql_quote(utc_datetime(block_epoch))
+      sql_quote(wallet.address)
     )
     inserted = inserted + 1
 
@@ -304,15 +313,18 @@ local function build_live_pools(cfg)
     end
 
     local liquidity_usd = 60000 + (index * 12000)
-    local volume_24h_usd = liquidity_usd * (0.10 + (heat_base * 0.14))
+    local volume_24h = liquidity_usd * (0.10 + (heat_base * 0.14))
+    local dex = reference.dex_names[((index - 1) % #reference.dex_names) + 1]
 
     pools[#pools + 1] = {
       address = string.format("pool_%05d", index),
+      dex = dex,
       price_usd = math.max(0.000001, 0.25 + (((index * 7) % 31) * 0.17)),
       liquidity_usd = liquidity_usd,
-      volume_24h_usd = volume_24h_usd,
+      volume_24h = volume_24h,
+      price_change_24h = clamp((((index * 13) % 31) - 15) * (0.9 + heat_base), -45, 180),
       heat_score = clamp(heat_base + (((index * 5) % 11) * 0.035), 0.18, 1.45),
-      volatility_score = clamp(0.18 + (((index * 9) % 15) * 0.035), 0.18, 0.95),
+      volatility_hint = clamp(0.18 + (((index * 9) % 15) * 0.035), 0.18, 0.95),
     }
   end
 
@@ -342,27 +354,40 @@ local function sample_unique_pools(state, count)
 end
 
 local function load_pools_from_db(con, cfg)
-  local result = con:query("SELECT address, price_usd, liquidity_usd, volume_24h_usd, heat_score, volatility_score FROM pools ORDER BY address LIMIT " .. tostring(cfg.pool_count))
+  local result = con:query(
+    "SELECT address, dex, price_usd, liquidity_usd, volume_24h, price_change_24h, txns_24h_buys, txns_24h_sells " ..
+    "FROM pools ORDER BY address LIMIT " .. tostring(cfg.pool_count)
+  )
   if not result then
     return nil
   end
+
   local pools = {}
   local nrows = result.nrows or 0
   for _ = 1, nrows do
     local row = result:fetch_row()
-    if not row then break end
+    if not row then
+      break
+    end
+
+    local buys = tonumber(row[7]) or 0
+    local sells = tonumber(row[8]) or 0
     pools[#pools + 1] = {
       address = row[1],
-      price_usd = tonumber(row[2]) or 0.01,
-      liquidity_usd = tonumber(row[3]) or 60000,
-      volume_24h_usd = tonumber(row[4]) or 6000,
-      heat_score = tonumber(row[5]) or 0.5,
-      volatility_score = tonumber(row[6]) or 0.2,
+      dex = row[2] or reference.dex_names[1],
+      price_usd = tonumber(row[3]) or 0.01,
+      liquidity_usd = tonumber(row[4]) or 60000,
+      volume_24h = tonumber(row[5]) or 6000,
+      price_change_24h = tonumber(row[6]) or 0,
+      heat_score = clamp(0.15 + (((buys + sells) * 50) / math.max(1000.0, tonumber(row[4]) or 1000.0)), 0.15, 1.45),
+      volatility_hint = clamp(math.abs(tonumber(row[6]) or 0) / 100.0, 0.12, 0.95),
     }
   end
+
   if #pools == 0 then
     return nil
   end
+
   return pools
 end
 
@@ -374,6 +399,7 @@ function M.build_live_state(cfg, thread_id, con)
   if not pools then
     pools = build_live_pools(cfg)
   end
+
   local wallets = build_wallets(cfg)
   local effective_swap_batch = math.max(1, math.min(cfg.live_batch_size, 5))
   local effective_candle_batch = math.max(1, math.min(math.ceil(cfg.live_batch_size / 3), 4))
@@ -385,7 +411,7 @@ function M.build_live_state(cfg, thread_id, con)
     wallets = wallets,
     pool_picker = random.build_weighted_picker(pools, function(pool, index)
       local hot_bonus = index <= math.max(1, math.floor(#pools * cfg.hot_pool_ratio)) and 1.35 or 0.80
-      return math.max(0.1, pool.heat_score * hot_bonus)
+      return math.max(0.1, pool_activity_hint(pool) * hot_bonus)
     end),
     wallet_picker = random.build_weighted_picker(wallets, function(wallet)
       return wallet.activity_weight
@@ -418,31 +444,30 @@ function M.append_recent_swaps(con, cfg, state)
     local price_usd = price_shape(pool, progress, state.tx_counter + 1)
     local usd_value = sample_trade_usd_value(state.rng, wallet, pool)
     local fee_multiplier = 0.997
-    local amount_in
-    local amount_out
+    local base_amount
+    local quote_amount
     local block_epoch = now - state.rng:integer(0, math.max(1, (cfg.candle_interval_min * 60) - 1))
 
     if side == "buy" then
-      amount_in = usd_value
-      amount_out = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
+      quote_amount = usd_value
+      base_amount = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
     else
-      amount_in = usd_value / math.max(price_usd, 0.00000001)
-      amount_out = usd_value * fee_multiplier
+      base_amount = usd_value / math.max(price_usd, 0.00000001)
+      quote_amount = usd_value * fee_multiplier
     end
 
     state.tx_counter = state.tx_counter + 1
     batch[#batch + 1] = string.format(
-      "(%s, %s, %s, %s, %.10f, %.10f, %.10f, %.2f, %s, %s)",
+      "(%s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
       sql_quote(string.format("live_t%02d_%d_%08d", state.thread_id, now, state.tx_counter)),
+      block_epoch,
       sql_quote(pool.address),
-      sql_quote(wallet.address),
+      sql_quote(pool.dex or reference.dex_names[1]),
       sql_quote(side),
-      amount_in,
-      amount_out,
-      price_usd,
+      base_amount,
+      quote_amount,
       usd_value,
-      sql_quote(utc_datetime(block_epoch)),
-      sql_quote(utc_datetime(block_epoch))
+      sql_quote(wallet.address)
     )
   end
 
@@ -456,6 +481,7 @@ function M.append_recent_candles(con, cfg, state)
   local candle_start_epoch = candle_epoch - (candle_epoch % interval_seconds)
   local pools = sample_unique_pools(state, state.candle_batch_size)
   local values = {}
+  local addresses = {}
 
   for _, pool in ipairs(pools) do
     local progress = recent_progress(state.rng)
@@ -464,21 +490,20 @@ function M.append_recent_candles(con, cfg, state)
     local high_price = math.max(open_price, close_price) * (1 + span)
     local low_price = math.min(open_price, close_price) * math.max(0.05, 1 - span)
     local intervals_per_day = math.max(1, math.floor(1440 / cfg.candle_interval_min))
-    local volume_usd = math.max(50.0, (pool.volume_24h_usd / intervals_per_day) * volume_multiplier * 0.40)
+    local volume = math.max(50.0, ((tonumber(pool.volume_24h) or 1000.0) / intervals_per_day) * volume_multiplier * 0.40)
 
     state.candle_counter = state.candle_counter + 1
     values[#values + 1] = string.format(
-      "(%s, %s, %d, %.10f, %.10f, %.10f, %.10f, %.2f, %s)",
+      "(%s, %d, %.10f, %.10f, %.10f, %.10f, %.2f)",
       sql_quote(pool.address),
-      sql_quote(utc_datetime(candle_start_epoch)),
-      cfg.candle_interval_min,
+      candle_start_epoch,
       open_price,
       high_price,
       low_price,
       close_price,
-      volume_usd,
-      sql_quote(utc_datetime(candle_start_epoch))
+      volume
     )
+    addresses[#addresses + 1] = sql_quote(pool.address)
   end
 
   if #values == 0 then
@@ -486,16 +511,14 @@ function M.append_recent_candles(con, cfg, state)
   end
 
   con:query(
+    "DELETE FROM price_history WHERE timestamp = " .. tostring(candle_start_epoch) ..
+      " AND pool_address IN (" .. table.concat(addresses, ",") .. ")"
+  )
+
+  con:query(
     "INSERT INTO price_history " ..
-      "(pool_address, candle_start, interval_min, open_price_usd, high_price_usd, low_price_usd, close_price_usd, volume_usd, created_at) VALUES " ..
-      table.concat(values, ",") ..
-      " ON DUPLICATE KEY UPDATE " ..
-      "open_price_usd=VALUES(open_price_usd), " ..
-      "high_price_usd=VALUES(high_price_usd), " ..
-      "low_price_usd=VALUES(low_price_usd), " ..
-      "close_price_usd=VALUES(close_price_usd), " ..
-      "volume_usd=VALUES(volume_usd), " ..
-      "created_at=VALUES(created_at)"
+      "(pool_address, timestamp, open, high, low, close, volume) VALUES " ..
+      table.concat(values, ",")
   )
 
   return #values
