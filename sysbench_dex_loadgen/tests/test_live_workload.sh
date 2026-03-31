@@ -35,6 +35,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   run >/dev/null
 
 before="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
+before_history="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM price_history')"
 before_stats="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM pool_stats_live')"
 
 sysbench sysbench_dex_loadgen/run_live.lua \
@@ -50,7 +51,9 @@ sysbench sysbench_dex_loadgen/run_live.lua \
   run >/dev/null
 
 after="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
+after_history="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM price_history')"
 after_stats="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM pool_stats_live')"
 
 test "$after" -gt "$before"
+test "$after_history" -gt "$before_history"
 test "$after_stats" -gt "0"

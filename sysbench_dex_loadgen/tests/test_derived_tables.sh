@@ -37,8 +37,10 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
 
 results=($("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT COUNT(*) > 0 FROM wallet_profiles;
+SELECT COUNT(*) > 0 FROM wallet_profiles WHERE first_seen IS NOT NULL AND last_seen IS NOT NULL;
 SELECT COUNT(*) > 0 FROM pool_stats_live;
 SELECT COUNT(*) > 0 FROM defi_events;
+SELECT COUNT(*) > 0 FROM defi_events WHERE description IS NOT NULL AND timestamp IS NOT NULL;
 SELECT COUNT(*) = 0
 FROM defi_events e
 LEFT JOIN pools p ON e.pool_address = p.address
@@ -54,3 +56,5 @@ test "${results[1]}" = "1"
 test "${results[2]}" = "1"
 test "${results[3]}" = "1"
 test "${results[4]}" = "1"
+test "${results[5]}" = "1"
+test "${results[6]}" = "1"

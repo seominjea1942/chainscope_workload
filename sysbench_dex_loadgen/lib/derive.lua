@@ -61,6 +61,7 @@ function M.seed_pool_stats(con)
       ) AS buy_sell_ratio,
       UTC_TIMESTAMP() AS updated_at
     FROM swap_transactions st
+    WHERE st.timestamp >= UNIX_TIMESTAMP() - 86400
     GROUP BY st.pool_address
   ]])
 
