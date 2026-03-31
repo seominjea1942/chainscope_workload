@@ -56,8 +56,8 @@ sysbench sysbench_dex_loadgen/run_live.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
-  --threads=1 \
-  --events=12 \
+  --threads=2 \
+  --events=32 \
   --time=10 \
   run >/dev/null
 
@@ -74,6 +74,16 @@ SELECT
 FROM pool_stats_live;
 SQL
 )"
+duplicate_candles="$("${MYSQL[@]}" "$DB" <<'SQL'
+SELECT COUNT(*)
+FROM (
+  SELECT pool_address, timestamp
+  FROM price_history
+  GROUP BY pool_address, timestamp
+  HAVING COUNT(*) > 1
+) dupes;
+SQL
+)"
 after_stats="${after_stats_count}:${after_stats_txns}:${after_stats_updated}"
 
 test "$after" -gt "$before"
@@ -83,3 +93,4 @@ test "$after_stats_count" -gt "0"
 test "$after_stats_txns" -gt "$before_stats_txns"
 test "$after_stats_updated" -ge "$before_stats_updated"
 test "$after_stats" != "$before_stats"
+test "$duplicate_candles" -eq "0"

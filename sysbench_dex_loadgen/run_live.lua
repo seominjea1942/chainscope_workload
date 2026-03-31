@@ -31,7 +31,11 @@ end
 function event()
   state.event_counter = state.event_counter + 1
   history.append_recent_swaps(con, cfg, state)
-  history.append_recent_candles(con, cfg, state)
+
+  -- Candle refresh replaces the current interval rows, so keep it single-writer.
+  if state.is_coordinator then
+    history.append_recent_candles(con, cfg, state)
+  end
 
   if state.is_coordinator and state.event_counter % state.derive_every == 0 then
     derive.refresh_live_tables(con, cfg)
@@ -40,6 +44,9 @@ end
 
 function thread_done()
   if con then
+    if state and state.is_coordinator then
+      derive.refresh_live_tables(con, cfg)
+    end
     con:disconnect()
   end
 end
