@@ -35,8 +35,19 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   run >/dev/null
 
 before="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
-before_history="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM price_history')"
-before_stats="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM pool_stats_live')"
+read -r before_history_count before_history_max <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
+SELECT COUNT(*), COALESCE(MAX(timestamp), 0) FROM price_history;
+SQL
+)"
+read -r before_stats_count before_stats_txns before_stats_updated <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
+SELECT
+  COUNT(*),
+  COALESCE(SUM(txn_count_24h), 0),
+  COALESCE(MAX(UNIX_TIMESTAMP(updated_at)), 0)
+FROM pool_stats_live;
+SQL
+)"
+before_stats="${before_stats_count}:${before_stats_txns}:${before_stats_updated}"
 
 sysbench sysbench_dex_loadgen/run_live.lua \
   --mysql-host="$HOST" \
@@ -45,15 +56,30 @@ sysbench sysbench_dex_loadgen/run_live.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
-  --threads=2 \
+  --threads=1 \
   --events=12 \
   --time=10 \
   run >/dev/null
 
 after="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
-after_history="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM price_history')"
-after_stats="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM pool_stats_live')"
+read -r after_history_count after_history_max <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
+SELECT COUNT(*), COALESCE(MAX(timestamp), 0) FROM price_history;
+SQL
+)"
+read -r after_stats_count after_stats_txns after_stats_updated <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
+SELECT
+  COUNT(*),
+  COALESCE(SUM(txn_count_24h), 0),
+  COALESCE(MAX(UNIX_TIMESTAMP(updated_at)), 0)
+FROM pool_stats_live;
+SQL
+)"
+after_stats="${after_stats_count}:${after_stats_txns}:${after_stats_updated}"
 
 test "$after" -gt "$before"
-test "$after_history" -gt "$before_history"
-test "$after_stats" -gt "0"
+test "$after_history_count" -gt "$before_history_count"
+test "$after_history_max" -gt "$before_history_max"
+test "$after_stats_count" -gt "0"
+test "$after_stats_txns" -gt "$before_stats_txns"
+test "$after_stats_updated" -ge "$before_stats_updated"
+test "$after_stats" != "$before_stats"

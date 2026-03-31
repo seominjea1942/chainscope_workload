@@ -32,6 +32,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=48 \
   --swap-count=5000 \
   run
 
@@ -42,9 +43,13 @@ SELECT COUNT(*) = 0
 FROM pool_stats_live psl
 LEFT JOIN pools p ON p.address = psl.pool_address
 WHERE p.address IS NULL;
+SELECT COALESCE(SUM(txn_count_24h), 0) > 0 FROM pool_stats_live;
+SELECT COALESCE(SUM(txn_count_24h), 0) < (SELECT COUNT(*) FROM swap_transactions) FROM pool_stats_live;
 SQL
 ))
 
 test "${results[0]}" = "1"
 test "${results[1]}" = "1"
 test "${results[2]}" = "1"
+test "${results[3]}" = "1"
+test "${results[4]}" = "1"
