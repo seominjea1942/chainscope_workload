@@ -13,6 +13,7 @@ local option_definitions = {
   ["candle-interval-min"] = {"Candle interval in minutes", 5},
   ["seed"] = {"Fixed random seed", 0},
   ["dry-run"] = {"Print resolved config only", false},
+  ["catalog-path"] = {"External distilled catalog directory", ""},
   ["insert-batch-size"] = {"Insert batch size", 500},
   ["live-batch-size"] = {"Rows per live write batch", 100},
   ["hot-pool-ratio"] = {"Hot pool ratio", 0.15},
@@ -165,6 +166,10 @@ function M.resolve()
     cfg.dry_run = dry_run
   end
 
+  if has_cli_override("catalog-path") then
+    cfg.catalog_path = tostring(read_option("catalog-path"))
+  end
+
   return cfg
 end
 
@@ -186,6 +191,9 @@ function M.print_summary(cfg)
   print(string.format("  swap_count: %d", cfg.swap_count))
   print(string.format("  history_hours: %d", cfg.history_hours))
   print(string.format("  candle_interval_min: %d", cfg.candle_interval_min))
+  if cfg.catalog_path and cfg.catalog_path ~= "" then
+    print(string.format("  catalog_path: %s", cfg.catalog_path))
+  end
 end
 
 return M

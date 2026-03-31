@@ -36,6 +36,28 @@ Drive live append traffic against the same dataset:
 
 The `live` wrapper injects a large `--events` value when you do not provide one so `--time`-based runs work reliably with `sysbench 1.0.20` custom Lua scripts.
 
+## External Catalog Workflow
+
+Seed from a distilled snapshot built by `snapshot_builder/`:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=tiny \
+  --catalog-path=snapshot_builder/output/distilled \
+  run
+```
+
+When `--catalog-path` is present:
+
+- `manifest.json` is loaded and schema-validated before any insert begins
+- all imported tokens and pools are preserved
+- `--token-count` and `--pool-count` become minimum targets, not caps
+- synthetic rows are added only when imported coverage is below the configured minimum
+
 ## What It Seeds
 
 `prepare_full.lua` creates and fills seven tables:
@@ -70,5 +92,6 @@ to inspect the resolved configuration before writing data.
 ## Operator Notes
 
 - Use [CONFIGURATION.md](./CONFIGURATION.md) for the option reference.
+- Run `bash snapshot_builder/tests/test_snapshot_to_seed_workflow.sh` for the fixture-backed snapshot-to-seed path.
 - Use `bash sysbench_dex_loadgen/tests/test_live_workload.sh` for a playground-backed live smoke test.
 - Use `bash sysbench_dex_loadgen/tests/test_validation_report.sh` to confirm validation output is present.

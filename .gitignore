@@ -16,3 +16,10 @@ docs/plans/
 *.log
 *.sqlite
 *.db
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Snapshot builder ephemeral outputs (keep .gitkeep)
+snapshot_builder/output/*/

@@ -31,9 +31,12 @@ Configuration resolves in this order:
 | `--event-count` | profile value | Max derived DeFi events |
 | `--history-hours` | profile value | Historical candle window |
 | `--candle-interval-min` | profile value | Candle granularity in minutes |
+| `--catalog-path` | unset | Distilled external catalog directory produced by `snapshot_builder/` |
 | `--insert-batch-size` | `500` | Batch size for seed inserts |
 | `--seed` | `0` | Fixed RNG seed. `0` uses current time |
 | `--dry-run` | `false` | Print resolved config without writing data |
+
+When `--catalog-path` is set, `--token-count` and `--pool-count` are treated as minimum targets.
 
 ## Live Workload Options
 
@@ -58,6 +61,21 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-db=chainscope_demo \
   --profile=tiny \
   --swap-count=20000 \
+  run
+```
+
+Seed from a distilled external catalog:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=tiny \
+  --catalog-path=snapshot_builder/output/distilled \
+  --token-count=64 \
+  --pool-count=96 \
   run
 ```
 
