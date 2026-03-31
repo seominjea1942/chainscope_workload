@@ -28,7 +28,11 @@ local function cmd_run()
   local drv = sysbench.sql.driver()
   local con = drv:connect()
 
-  schema.create_all(con, root)
+  schema.create_all(con, root, cfg)
+  if cfg.schema_only then
+    return
+  end
+
   local seeded = catalog.seed(con, cfg)
   local price_history_count = history.seed_price_history(con, seeded.pools, cfg)
   local swap_count = history.seed_swaps(con, seeded.pools, cfg)
