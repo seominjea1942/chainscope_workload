@@ -26,6 +26,9 @@ local function utc_datetime(epoch)
 end
 
 local function pool_numeric_id(pool)
+  if pool.numeric_seed ~= nil then
+    return tonumber(pool.numeric_seed) or 1
+  end
   return tonumber(tostring(pool.address):match("(%d+)$")) or 1
 end
 
@@ -338,8 +341,39 @@ local function sample_unique_pools(state, count)
   return pools
 end
 
-function M.build_live_state(cfg, thread_id)
-  local pools = build_live_pools(cfg)
+local function load_pools_from_db(con, cfg)
+  local result = con:query("SELECT address, price_usd, liquidity_usd, volume_24h_usd, heat_score, volatility_score FROM pools ORDER BY address LIMIT " .. tostring(cfg.pool_count))
+  if not result then
+    return nil
+  end
+  local pools = {}
+  local nrows = result.nrows or 0
+  for _ = 1, nrows do
+    local row = result:fetch_row()
+    if not row then break end
+    pools[#pools + 1] = {
+      address = row[1],
+      price_usd = tonumber(row[2]) or 0.01,
+      liquidity_usd = tonumber(row[3]) or 60000,
+      volume_24h_usd = tonumber(row[4]) or 6000,
+      heat_score = tonumber(row[5]) or 0.5,
+      volatility_score = tonumber(row[6]) or 0.2,
+    }
+  end
+  if #pools == 0 then
+    return nil
+  end
+  return pools
+end
+
+function M.build_live_state(cfg, thread_id, con)
+  local pools
+  if con then
+    pools = load_pools_from_db(con, cfg)
+  end
+  if not pools then
+    pools = build_live_pools(cfg)
+  end
   local wallets = build_wallets(cfg)
   local effective_swap_batch = math.max(1, math.min(cfg.live_batch_size, 5))
   local effective_candle_batch = math.max(1, math.min(math.ceil(cfg.live_batch_size / 3), 4))

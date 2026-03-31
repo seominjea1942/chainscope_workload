@@ -1,5 +1,6 @@
 # Planning artifacts not intended for version control
 docs/plans/
+.worktrees/
 
 # Local secrets and connection overrides
 .env
@@ -15,3 +16,10 @@ docs/plans/
 *.log
 *.sqlite
 *.db
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Snapshot builder ephemeral outputs (keep .gitkeep)
+snapshot_builder/output/*/

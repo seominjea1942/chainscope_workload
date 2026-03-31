@@ -24,8 +24,8 @@ function thread_init()
 
   local drv = sysbench.sql.driver()
   con = drv:connect()
-  state = history.build_live_state(cfg, sysbench.tid or 0)
   history.assert_live_ready(con)
+  state = history.build_live_state(cfg, sysbench.tid or 0, con)
 end
 
 function event()
