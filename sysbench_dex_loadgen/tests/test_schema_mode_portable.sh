@@ -14,6 +14,13 @@ fi
 
 "${MYSQL[@]}" -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 "${MYSQL[@]}" "$DB" <<'SQL'
+DROP TABLE IF EXISTS api_cache;
+DROP TABLE IF EXISTS event_templates;
+DROP TABLE IF EXISTS pool_snapshots;
+DROP TABLE IF EXISTS performance_metrics;
+DROP TABLE IF EXISTS pattern_shape_embeddings;
+DROP TABLE IF EXISTS pattern_embeddings;
+DROP TABLE IF EXISTS pool_stats_live;
 DROP TABLE IF EXISTS defi_events;
 DROP TABLE IF EXISTS wallet_profiles;
 DROP TABLE IF EXISTS swap_transactions;
