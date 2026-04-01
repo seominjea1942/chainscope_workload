@@ -1,7 +1,10 @@
 local random = require("random")
 local reference = require("reference")
+local sql_util = require("sql_util")
 
 local M = {}
+
+local sql_quote = sql_util.quote
 
 local function clamp(value, min_value, max_value)
   if value < min_value then
@@ -13,13 +16,6 @@ local function clamp(value, min_value, max_value)
   end
 
   return value
-end
-
-local function sql_quote(value)
-  local text = tostring(value)
-  text = text:gsub("\\", "\\\\")
-  text = text:gsub("'", "''")
-  return "'" .. text .. "'"
 end
 
 local function pool_numeric_id(pool)

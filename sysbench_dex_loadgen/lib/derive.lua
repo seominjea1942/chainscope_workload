@@ -132,7 +132,7 @@ end
 
 function M.refresh_live_tables(con, cfg)
   local wallet_profiles = M.seed_wallet_profiles(con, cfg)
-  local pool_stats = M.seed_pool_stats(con, cfg)
+  local pool_stats = M.seed_pool_stats(con)
   local events = M.seed_events(con, cfg)
   return wallet_profiles, pool_stats, events
 end

@@ -1,24 +1,14 @@
 local external_catalog = require("external_catalog")
 local reference = require("reference")
+local sql_util = require("sql_util")
 
 local M = {}
 
+local sql_quote = sql_util.quote
+local sql_value = sql_util.value
+
 local function utc_datetime(offset_seconds)
   return os.date("!%Y-%m-%d %H:%M:%S", os.time() - (offset_seconds or 0))
-end
-
-local function sql_quote(value)
-  local text = tostring(value)
-  text = text:gsub("\\", "\\\\")
-  text = text:gsub("'", "''")
-  return "'" .. text .. "'"
-end
-
-local function sql_value(value)
-  if value == nil then
-    return "NULL"
-  end
-  return sql_quote(value)
 end
 
 local function clamp(value, min_value, max_value)

@@ -4,6 +4,12 @@ local checks = {
   {
     table_name = "tokens",
     count_sql = "SELECT COUNT(*) FROM tokens",
+    extra = {
+      {
+        label = "rows_with_embeddings",
+        sql = "SELECT COUNT(*) FROM tokens WHERE embedding IS NOT NULL",
+      },
+    },
   },
   {
     table_name = "pools",
@@ -103,6 +109,60 @@ local checks = {
         ]],
       },
     },
+  },
+  {
+    table_name = "pool_stats_live",
+    count_sql = "SELECT COUNT(*) FROM pool_stats_live",
+    extra = {
+      {
+        label = "orphan_pools",
+        sql = [[
+          SELECT COUNT(*)
+          FROM pool_stats_live psl
+          LEFT JOIN pools p ON p.address = psl.pool_address
+          WHERE p.address IS NULL
+        ]],
+      },
+    },
+  },
+  {
+    table_name = "pattern_embeddings",
+    count_sql = "SELECT COUNT(*) FROM pattern_embeddings",
+  },
+  {
+    table_name = "pattern_shape_embeddings",
+    count_sql = "SELECT COUNT(*) FROM pattern_shape_embeddings",
+  },
+  {
+    table_name = "pool_snapshots",
+    count_sql = "SELECT COUNT(*) FROM pool_snapshots",
+    extra = {
+      {
+        label = "distinct_pools",
+        sql = "SELECT COUNT(DISTINCT pool_address) FROM pool_snapshots",
+      },
+      {
+        label = "orphan_pools",
+        sql = [[
+          SELECT COUNT(*)
+          FROM pool_snapshots ps
+          LEFT JOIN pools p ON p.address = ps.pool_address
+          WHERE ps.pool_address IS NOT NULL AND p.address IS NULL
+        ]],
+      },
+    },
+  },
+  {
+    table_name = "performance_metrics",
+    count_sql = "SELECT COUNT(*) FROM performance_metrics",
+  },
+  {
+    table_name = "event_templates",
+    count_sql = "SELECT COUNT(*) FROM event_templates",
+  },
+  {
+    table_name = "api_cache",
+    count_sql = "SELECT COUNT(*) FROM api_cache",
   },
 }
 

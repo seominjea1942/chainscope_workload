@@ -35,8 +35,11 @@ Configuration resolves in this order:
 | `--insert-batch-size` | `500` | Batch size for seed inserts |
 | `--seed` | `0` | Fixed RNG seed. `0` uses current time |
 | `--dry-run` | `false` | Print resolved config without writing data |
+| `--schema-only` | `false` | Create schema only and skip data generation |
+| `--schema-mode` | `auto` | DDL mode: `auto`, `live`, or `portable` |
 
 When `--catalog-path` is set, `--token-count` and `--pool-count` are treated as minimum targets.
+Use `portable` when the server cannot create `VECTOR` columns locally. Use `live` when validating against the canonical schema on vector-capable TiDB builds.
 
 ## Live Workload Options
 
@@ -60,6 +63,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-user=root \
   --mysql-db=chainscope_demo \
   --profile=tiny \
+  --schema-mode=portable \
   --swap-count=20000 \
   run
 ```
@@ -74,6 +78,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-db=chainscope_demo \
   --profile=tiny \
   --catalog-path=snapshot_builder/output/distilled \
+  --schema-mode=portable \
   --token-count=64 \
   --pool-count=96 \
   run
@@ -88,6 +93,7 @@ Run live traffic for one minute through the wrapper:
   --mysql-user=root \
   --mysql-db=chainscope_demo \
   --profile=tiny \
+  --schema-mode=portable \
   --threads=2 \
   --time=60
 ```

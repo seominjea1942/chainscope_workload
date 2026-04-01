@@ -9,14 +9,24 @@ package.path = table.concat({
 }, ";")
 
 local config = require("config")
+local db_snapshot = require("db_snapshot")
 local derive = require("derive")
 local history = require("history")
+local auxiliary = require("auxiliary")
+local vector_tables = require("vector_tables")
 
 sysbench.cmdline.options = config.live_options()
 
 local cfg
 local con
 local state
+
+local function refresh_materialized_tables()
+  derive.refresh_live_tables(con, cfg)
+  local snapshot = db_snapshot.capture(con)
+  vector_tables.seed(con, snapshot)
+  auxiliary.seed(con, snapshot)
+end
 
 function thread_init()
   cfg = config.resolve()
@@ -45,7 +55,7 @@ end
 function thread_done()
   if con then
     if state and state.is_coordinator then
-      derive.refresh_live_tables(con, cfg)
+      refresh_materialized_tables()
     end
     con:disconnect()
   end

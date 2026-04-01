@@ -14,16 +14,7 @@ fi
 
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 
-"${MYSQL[@]}" "$DB" <<'SQL'
-DROP TABLE IF EXISTS pool_stats_live;
-DROP TABLE IF EXISTS defi_events;
-DROP TABLE IF EXISTS wallet_profiles;
-DROP TABLE IF EXISTS swap_transactions;
-DROP TABLE IF EXISTS price_history;
-DROP TABLE IF EXISTS token_safety;
-DROP TABLE IF EXISTS pools;
-DROP TABLE IF EXISTS tokens;
-SQL
+"${MYSQL[@]}" "$DB" < sysbench_dex_loadgen/tests/drop_all.sql
 
 sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-host="$HOST" \
