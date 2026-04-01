@@ -13,6 +13,8 @@ local option_definitions = {
   ["candle-interval-min"] = {"Candle interval in minutes", 5},
   ["seed"] = {"Fixed random seed", 0},
   ["dry-run"] = {"Print resolved config only", false},
+  ["schema-only"] = {"Create schema only and skip seeding", false},
+  ["schema-mode"] = {"Schema mode: auto|live|portable", "auto"},
   ["catalog-path"] = {"External distilled catalog directory", ""},
   ["insert-batch-size"] = {"Insert batch size", 500},
   ["live-batch-size"] = {"Rows per live write batch", 100},
@@ -166,6 +168,15 @@ function M.resolve()
     cfg.dry_run = dry_run
   end
 
+  if has_cli_override("schema-only") then
+    local schema_only = parse_boolean(read_option("schema-only"))
+    cfg.schema_only = schema_only
+  end
+
+  if has_cli_override("schema-mode") then
+    cfg.schema_mode = tostring(read_option("schema-mode"))
+  end
+
   if has_cli_override("catalog-path") then
     cfg.catalog_path = tostring(read_option("catalog-path"))
   end
@@ -181,6 +192,13 @@ function M.validate(cfg)
   assert(cfg.candle_interval_min > 0, "candle-interval-min must be > 0")
   assert(cfg.insert_batch_size > 0, "insert-batch-size must be > 0")
   assert(cfg.live_batch_size > 0, "live-batch-size must be > 0")
+
+  local allowed_schema_modes = {
+    auto = true,
+    live = true,
+    portable = true,
+  }
+  assert(allowed_schema_modes[cfg.schema_mode], "schema-mode must be auto, live, or portable")
 end
 
 function M.print_summary(cfg)
@@ -189,6 +207,8 @@ function M.print_summary(cfg)
   print(string.format("  token_count: %d", cfg.token_count))
   print(string.format("  pool_count: %d", cfg.pool_count))
   print(string.format("  swap_count: %d", cfg.swap_count))
+  print(string.format("  schema_only: %s", tostring(cfg.schema_only)))
+  print(string.format("  schema_mode: %s", cfg.schema_mode))
   print(string.format("  history_hours: %d", cfg.history_hours))
   print(string.format("  candle_interval_min: %d", cfg.candle_interval_min))
   if cfg.catalog_path and cfg.catalog_path ~= "" then

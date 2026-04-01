@@ -9,14 +9,24 @@ package.path = table.concat({
 }, ";")
 
 local config = require("config")
+local db_snapshot = require("db_snapshot")
 local derive = require("derive")
 local history = require("history")
+local auxiliary = require("auxiliary")
+local vector_tables = require("vector_tables")
 
 sysbench.cmdline.options = config.live_options()
 
 local cfg
 local con
 local state
+
+local function refresh_materialized_tables()
+  derive.refresh_live_tables(con, cfg)
+  local snapshot = db_snapshot.capture(con)
+  vector_tables.seed(con, snapshot)
+  auxiliary.seed(con, snapshot)
+end
 
 function thread_init()
   cfg = config.resolve()
@@ -31,7 +41,11 @@ end
 function event()
   state.event_counter = state.event_counter + 1
   history.append_recent_swaps(con, cfg, state)
-  history.append_recent_candles(con, cfg, state)
+
+  -- Candle refresh replaces the current interval rows, so keep it single-writer.
+  if state.is_coordinator then
+    history.append_recent_candles(con, cfg, state)
+  end
 
   if state.is_coordinator and state.event_counter % state.derive_every == 0 then
     derive.refresh_live_tables(con, cfg)
@@ -40,6 +54,9 @@ end
 
 function thread_done()
   if con then
+    if state and state.is_coordinator then
+      refresh_materialized_tables()
+    end
     con:disconnect()
   end
 end

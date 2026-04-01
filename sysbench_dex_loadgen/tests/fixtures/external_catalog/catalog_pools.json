@@ -1,0 +1,29 @@
+[
+  {
+    "address": "pool-alpha-aaa",
+    "token_base_address": "token-alpha",
+    "token_quote_address": "quote-usdc",
+    "price_usd": 1.25,
+    "liquidity_usd": 250000,
+    "snapshot_at": "2026-03-30T01:00:00Z",
+    "dex_id": "Raydium"
+  },
+  {
+    "address": "pool-alpha-bbb",
+    "token_base_address": "token-alpha",
+    "token_quote_address": "quote-sol",
+    "price_usd": 1.30,
+    "liquidity_usd": 180000,
+    "snapshot_at": "2026-03-30T01:00:00Z",
+    "dex_id": "Orca"
+  },
+  {
+    "address": "pool-beta-ccc",
+    "token_base_address": "token-beta",
+    "token_quote_address": "quote-usdc",
+    "price_usd": 0.42,
+    "liquidity_usd": 90000,
+    "snapshot_at": "2026-03-30T01:00:00Z",
+    "dex_id": "Meteora"
+  }
+]

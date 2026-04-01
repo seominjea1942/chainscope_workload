@@ -1,0 +1,38 @@
+[
+  {
+    "address": "quote-usdc",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "is_quote": true,
+    "price_seed_usd": 1.0,
+    "snapshot_at": "2026-03-30T00:00:00Z",
+    "logo_uri": "https://example.invalid/usdc.png"
+  },
+  {
+    "address": "quote-sol",
+    "symbol": "SOL",
+    "name": "Solana",
+    "is_quote": true,
+    "price_seed_usd": 150.0,
+    "snapshot_at": "2026-03-30T00:00:00Z",
+    "logo_uri": "https://example.invalid/sol.png"
+  },
+  {
+    "address": "token-alpha",
+    "symbol": "ALPHA",
+    "name": "Alpha Token",
+    "is_quote": false,
+    "price_seed_usd": 1.25,
+    "snapshot_at": "2026-03-30T00:00:00Z",
+    "logo_uri": "https://example.invalid/alpha.png"
+  },
+  {
+    "address": "token-beta",
+    "symbol": "BETA",
+    "name": "Beta Token",
+    "is_quote": false,
+    "price_seed_usd": 0.42,
+    "snapshot_at": "2026-03-30T00:00:00Z",
+    "logo_uri": "https://example.invalid/beta.png"
+  }
+]

@@ -5,18 +5,17 @@ function M.seed_wallet_profiles(con, cfg)
 
   con:query(string.format([[
     INSERT INTO wallet_profiles
-      (wallet_address, label, trade_count, total_volume_usd, realized_pnl_usd, last_active_at, updated_at)
+      (address, label, total_volume_usd, trade_count, first_seen, last_seen)
     SELECT
-      ranked.wallet_address,
+      ranked.address,
       ranked.label,
-      ranked.trade_count,
       ranked.total_volume_usd,
-      ranked.realized_pnl_usd,
-      ranked.last_active_at,
-      ranked.updated_at
+      ranked.trade_count,
+      ranked.first_seen,
+      ranked.last_seen
     FROM (
       SELECT
-        st.trader_wallet AS wallet_address,
+        st.trader_wallet AS address,
         CASE
           WHEN SUM(st.usd_value) >= 25000 THEN 'whale'
           WHEN COUNT(*) >= 40 THEN 'bot'
@@ -24,11 +23,10 @@ function M.seed_wallet_profiles(con, cfg)
           WHEN COUNT(*) >= 12 THEN 'active_trader'
           ELSE 'retail'
         END AS label,
-        COUNT(*) AS trade_count,
         ROUND(SUM(st.usd_value), 2) AS total_volume_usd,
-        ROUND(SUM(CASE WHEN st.side = 'sell' THEN st.usd_value * 0.03 ELSE -st.usd_value * 0.01 END), 2) AS realized_pnl_usd,
-        MAX(st.block_time) AS last_active_at,
-        UTC_TIMESTAMP() AS updated_at
+        COUNT(*) AS trade_count,
+        FROM_UNIXTIME(MIN(st.timestamp)) AS first_seen,
+        FROM_UNIXTIME(MAX(st.timestamp)) AS last_seen
       FROM swap_transactions st
       GROUP BY st.trader_wallet
     ) ranked
@@ -39,63 +37,93 @@ function M.seed_wallet_profiles(con, cfg)
   return con:query_row("SELECT COUNT(*) FROM wallet_profiles")
 end
 
+function M.seed_pool_stats(con)
+  con:query("DELETE FROM pool_stats_live")
+
+  con:query([[
+    INSERT INTO pool_stats_live
+      (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
+    SELECT
+      st.pool_address,
+      COUNT(*) AS txn_count_24h,
+      COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
+      SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
+      SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h,
+      ROUND(
+        CASE
+          WHEN SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) = 0
+            THEN SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END)
+          ELSE
+            SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) /
+            SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END)
+        END,
+        4
+      ) AS buy_sell_ratio,
+      UTC_TIMESTAMP() AS updated_at
+    FROM swap_transactions st
+    WHERE st.timestamp >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 24 HOUR)
+    GROUP BY st.pool_address
+  ]])
+
+  return con:query_row("SELECT COUNT(*) FROM pool_stats_live")
+end
+
 function M.seed_events(con, cfg)
   con:query("DELETE FROM defi_events")
 
   con:query(string.format([[
     INSERT INTO defi_events
-      (event_id, event_type, pool_address, wallet_address, severity, headline, usd_value, occurred_at, created_at)
+      (event_type, severity, description, timestamp, pool_address, dex, trader_wallet, usd_value, created_at)
     SELECT
-      ranked.event_id,
       ranked.event_type,
-      ranked.pool_address,
-      ranked.wallet_address,
       ranked.severity,
-      ranked.headline,
+      ranked.description,
+      ranked.timestamp,
+      ranked.pool_address,
+      ranked.dex,
+      ranked.trader_wallet,
       ranked.usd_value,
-      ranked.occurred_at,
-      ranked.created_at
+      UTC_TIMESTAMP() AS created_at
     FROM (
       SELECT
-        CONCAT('evt_swap_', st.tx_id) AS event_id,
         CASE
-          WHEN wp.label = 'smart_money' THEN 'smart_money_entry'
-          ELSE 'whale_trade'
+          WHEN wp.label = 'smart_money' THEN 'smart_money'
+          WHEN st.usd_value >= 20000 THEN 'whale'
+          ELSE 'large_trade'
         END AS event_type,
-        st.pool_address AS pool_address,
-        st.trader_wallet AS wallet_address,
         CASE
-          WHEN st.usd_value >= 20000 THEN 'critical'
+          WHEN st.usd_value >= 25000 THEN 'critical'
           WHEN st.usd_value >= 10000 THEN 'high'
           ELSE 'medium'
         END AS severity,
-        CONCAT('Large ', st.side, ' on ', st.pool_address, ' by ', st.trader_wallet) AS headline,
-        st.usd_value AS usd_value,
-        st.block_time AS occurred_at,
-        st.created_at AS created_at
+        CONCAT('Large ', st.side, ' on ', st.pool_address, ' by ', st.trader_wallet) AS description,
+        st.timestamp AS timestamp,
+        st.pool_address AS pool_address,
+        st.dex AS dex,
+        st.trader_wallet AS trader_wallet,
+        st.usd_value AS usd_value
       FROM swap_transactions st
-      LEFT JOIN wallet_profiles wp ON wp.wallet_address = st.trader_wallet
+      LEFT JOIN wallet_profiles wp ON wp.address = st.trader_wallet
       WHERE st.usd_value >= 5000
 
       UNION ALL
 
       SELECT
-        CONCAT('evt_new_pool_', p.address) AS event_id,
         'new_pool' AS event_type,
-        p.address AS pool_address,
-        NULL AS wallet_address,
         CASE
-          WHEN p.heat_score >= 1.0 THEN 'high'
+          WHEN ABS(COALESCE(p.price_change_24h, 0)) >= 25 THEN 'high'
           ELSE 'medium'
         END AS severity,
-        CONCAT('New pool momentum on ', p.address) AS headline,
-        p.liquidity_usd AS usd_value,
-        p.created_at AS occurred_at,
-        p.created_at AS created_at
+        CONCAT('New pool momentum on ', p.token_base_symbol, '/', p.token_quote_symbol, ' via ', p.dex) AS description,
+        UNIX_TIMESTAMP(p.pool_created_at) AS timestamp,
+        p.address AS pool_address,
+        p.dex AS dex,
+        NULL AS trader_wallet,
+        p.liquidity_usd AS usd_value
       FROM pools p
-      WHERE p.age_hours <= 72
+      WHERE p.pool_created_at >= UTC_TIMESTAMP() - INTERVAL 72 HOUR
     ) ranked
-    ORDER BY ranked.usd_value DESC, ranked.occurred_at DESC
+    ORDER BY ranked.usd_value DESC, ranked.timestamp DESC
     LIMIT %d
   ]], cfg.event_count))
 
@@ -104,8 +132,9 @@ end
 
 function M.refresh_live_tables(con, cfg)
   local wallet_profiles = M.seed_wallet_profiles(con, cfg)
+  local pool_stats = M.seed_pool_stats(con)
   local events = M.seed_events(con, cfg)
-  return wallet_profiles, events
+  return wallet_profiles, pool_stats, events
 end
 
 return M

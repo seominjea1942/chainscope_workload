@@ -18,7 +18,8 @@ Seed a demo database with the tiny profile:
   --mysql-port=4000 \
   --mysql-user=root \
   --mysql-db=chainscope_demo \
-  --profile=tiny
+  --profile=tiny \
+  --schema-mode=portable
 ```
 
 Drive live append traffic against the same dataset:
@@ -30,11 +31,13 @@ Drive live append traffic against the same dataset:
   --mysql-user=root \
   --mysql-db=chainscope_demo \
   --profile=tiny \
+  --schema-mode=portable \
   --threads=2 \
   --time=60
 ```
 
 The `live` wrapper injects a large `--events` value when you do not provide one so `--time`-based runs work reliably with `sysbench 1.0.20` custom Lua scripts.
+Use `--schema-mode=live` on vector-capable TiDB builds, `--schema-mode=portable` on local servers without vector support, or keep the default `auto` detection.
 
 ## External Catalog Workflow
 
@@ -48,6 +51,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-db=chainscope_demo \
   --profile=tiny \
   --catalog-path=snapshot_builder/output/distilled \
+  --schema-mode=portable \
   run
 ```
 
@@ -60,7 +64,7 @@ When `--catalog-path` is present:
 
 ## What It Seeds
 
-`prepare_full.lua` creates and fills seven tables:
+`prepare_full.lua` creates and fills the core schema-v2 tables:
 
 - `tokens`
 - `pools`
@@ -69,6 +73,13 @@ When `--catalog-path` is present:
 - `swap_transactions`
 - `wallet_profiles`
 - `defi_events`
+- `pool_stats_live`
+- `pattern_embeddings`
+- `pattern_shape_embeddings`
+- `pool_snapshots`
+- `performance_metrics`
+- `event_templates`
+- `api_cache`
 
 At the end of seeding it prints a validation summary with per-table row counts and orphan checks.
 

@@ -1,17 +1,14 @@
 local external_catalog = require("external_catalog")
 local reference = require("reference")
+local sql_util = require("sql_util")
 
 local M = {}
 
+local sql_quote = sql_util.quote
+local sql_value = sql_util.value
+
 local function utc_datetime(offset_seconds)
   return os.date("!%Y-%m-%d %H:%M:%S", os.time() - (offset_seconds or 0))
-end
-
-local function sql_quote(value)
-  local text = tostring(value)
-  text = text:gsub("\\", "\\\\")
-  text = text:gsub("'", "''")
-  return "'" .. text .. "'"
 end
 
 local function clamp(value, min_value, max_value)
@@ -40,16 +37,6 @@ local function parse_boolean_like(value)
   return false
 end
 
-local function normalize_chain_id(value)
-  if type(value) == "number" then
-    return value
-  end
-  if value == "solana" or value == nil or value == "" then
-    return 1
-  end
-  return tonumber(value) or 1
-end
-
 local function db_datetime_from_snapshot(snapshot_at)
   local value = tostring(snapshot_at or "1970-01-01T00:00:00Z")
   value = value:gsub("T", " ")
@@ -75,6 +62,26 @@ end
 
 local function make_pool_address(index)
   return string.format("pool_%05d", index)
+end
+
+local function token_category(token)
+  if token.is_quote == 1 then
+    return "quote"
+  end
+  if token.tier == "head" then
+    return "bluechip"
+  end
+  if token.tier == "mid" then
+    return "community"
+  end
+  return "meme"
+end
+
+local function token_decimals(token)
+  if token.is_quote == 1 and (token.symbol == "USDC" or token.symbol == "USDT") then
+    return 6
+  end
+  return 9
 end
 
 local function build_static_tokens()
@@ -108,47 +115,27 @@ local function normalize_imported_tokens(imported_tokens)
 
   for _, token in ipairs(imported_tokens or {}) do
     local snapshot_at = db_datetime_from_snapshot(token.snapshot_at)
+    local is_quote = parse_boolean_like(token.is_quote) and 1 or 0
+    local tier = token.tier or (is_quote == 1 and "head" or "mid")
     tokens[#tokens + 1] = {
       address = token.address,
-      symbol = token.symbol,
       name = token.name,
-      tier = token.tier or "mid",
-      is_quote = parse_boolean_like(token.is_quote) and 1 or 0,
-      price_seed_usd = tonumber(token.price_seed_usd) or 1.0,
-      chain_id = normalize_chain_id(token.chain_id),
+      symbol = token.symbol,
+      decimals = tonumber(token.decimals) or token_decimals({is_quote = is_quote, symbol = token.symbol}),
+      logo_url = token.logo_url or token.logo_uri,
+      coingecko_id = token.coingecko_id,
       created_at = snapshot_at,
-      updated_at = snapshot_at,
+      search_popularity = tonumber(token.search_popularity) or math.max(25, #(token.source_tags or {}) * 25),
+      category = token.category or (is_quote == 1 and "quote" or "token"),
+
+      tier = tier,
+      is_quote = is_quote,
+      price_seed_usd = tonumber(token.price_seed_usd) or 1.0,
       imported = true,
     }
   end
 
   return tokens
-end
-
-local function normalize_imported_pools(imported_pools)
-  local pools = {}
-
-  for _, pool in ipairs(imported_pools or {}) do
-    local snapshot_at = db_datetime_from_snapshot(pool.snapshot_at)
-    local age_hours = math.max(1, math.floor(tonumber(pool.age_hours) or 24))
-    pools[#pools + 1] = {
-      address = pool.address,
-      token_base_address = pool.token_base_address,
-      token_quote_address = pool.token_quote_address,
-      price_usd = tonumber(pool.price_usd) or 1.0,
-      liquidity_usd = tonumber(pool.liquidity_usd) or 0.0,
-      volume_24h_usd = tonumber(pool.volume_24h_usd) or 0.0,
-      heat_score = tonumber(pool.heat_score) or 0.5,
-      volatility_score = tonumber(pool.volatility_score) or 0.2,
-      age_hours = age_hours,
-      created_at = snapshot_at,
-      updated_at = snapshot_at,
-      numeric_seed = tonumber(pool.numeric_seed) or 1,
-      imported = true,
-    }
-  end
-
-  return pools
 end
 
 local function build_synthetic_token(index, total)
@@ -199,22 +186,37 @@ local function finalize_token_records(raw_tokens, cfg, imported_tokens)
       synthetic_index = synthetic_index + 1
       address = make_token_address(synthetic_index)
     end
+
     synthetic_index = synthetic_index + 1
-    tokens[#tokens + 1] = {
+    local token = {
       address = address,
-      symbol = template.symbol,
       name = template.name,
+      symbol = template.symbol,
+      decimals = token_decimals(template),
+      logo_url = nil,
+      coingecko_id = nil,
+      created_at = utc_datetime(age_hours * 3600),
+      search_popularity = math.max(20, math.floor((target_count - index + 1) * 1.5)),
+      category = token_category(template),
+
       tier = template.tier or tier_for_index(index, target_count),
       is_quote = template.is_quote or 0,
       price_seed_usd = template.price_seed_usd,
-      chain_id = 1,
-      created_at = utc_datetime(age_hours * 3600),
-      updated_at = utc_datetime((age_hours - 2) * 3600),
     }
+
+    tokens[#tokens + 1] = token
     used_addresses[address] = true
   end
 
   return tokens
+end
+
+local function build_token_index(tokens)
+  local token_by_address = {}
+  for _, token in ipairs(tokens) do
+    token_by_address[token.address] = token
+  end
+  return token_by_address
 end
 
 local function split_tokens(tokens)
@@ -232,45 +234,139 @@ local function split_tokens(tokens)
   return quote_tokens, base_tokens
 end
 
+local function count_split(total, bias)
+  local buys = math.max(0, math.floor(total * bias))
+  return buys, math.max(0, total - buys)
+end
+
+local function build_pool_record(index, base_token, quote_token, numeric_seed, cfg)
+  local dex_names = reference.dex_names
+  local dex = dex_names[((index - 1) % #dex_names) + 1]
+  local tier_multiplier
+
+  if base_token.tier == "head" then
+    tier_multiplier = 1.00
+  elseif base_token.tier == "mid" then
+    tier_multiplier = 0.72
+  else
+    tier_multiplier = 0.42
+  end
+
+  local heat_score = clamp(tier_multiplier + ((index * 7) % 11) * 0.035, 0.15, 1.35)
+  local volatility_hint = clamp(0.12 + ((index * 9) % 17) * 0.045, 0.12, 0.95)
+  local liquidity_usd = math.floor((base_token.price_seed_usd * 45000 * heat_score) + (index % 9) * 25000)
+  local volume_24h = math.floor(liquidity_usd * (0.08 + heat_score * 0.17))
+  local price_usd = clamp(base_token.price_seed_usd / quote_token.price_seed_usd, 0.00000001, 250000.0)
+  local age_hours = 24 + (index * 11 % 1440)
+  local price_change_24h = clamp((((index * 13) % 31) - 15) * (0.9 + heat_score), -45, 180)
+  local price_change_6h = clamp(price_change_24h * 0.56, -30, 110)
+  local price_change_1h = clamp(price_change_24h * 0.18 + (((index * 5) % 9) - 4), -14, 35)
+  local price_change_5m = clamp(price_change_1h * 0.22, -6, 10)
+  local volume_6h = math.max(250.0, volume_24h * 0.43)
+  local volume_1h = math.max(80.0, volume_24h * 0.11)
+  local volume_5m = math.max(20.0, volume_24h * 0.018)
+  local txn_count_24h = math.max(18, math.floor(volume_24h / math.max(45, price_usd * 320)))
+  local txn_count_1h = math.max(4, math.floor(txn_count_24h * 0.11))
+  local txn_count_5m = math.max(1, math.floor(txn_count_24h * 0.018))
+  local buy_bias = clamp(0.50 + (price_change_24h / 200.0), 0.34, 0.72)
+  local txns_24h_buys, txns_24h_sells = count_split(txn_count_24h, buy_bias)
+  local txns_1h_buys, txns_1h_sells = count_split(txn_count_1h, buy_bias)
+  local txns_5m_buys, txns_5m_sells = count_split(txn_count_5m, buy_bias)
+  local market_cap = math.floor(base_token.price_seed_usd * (base_token.tier == "head" and 20000000 or base_token.tier == "mid" and 6000000 or 900000))
+  local fdv = math.floor(market_cap * (1.05 + ((index % 7) * 0.05)))
+
+  return {
+    address = make_pool_address(index),
+    dex = dex,
+    token_base_symbol = base_token.symbol,
+    token_base_address = base_token.address,
+    token_quote_symbol = quote_token.symbol,
+    token_quote_address = quote_token.address,
+    price_usd = price_usd,
+    price_change_5m = price_change_5m,
+    price_change_1h = price_change_1h,
+    price_change_6h = price_change_6h,
+    price_change_24h = price_change_24h,
+    volume_5m = volume_5m,
+    volume_1h = volume_1h,
+    volume_6h = volume_6h,
+    volume_24h = volume_24h,
+    liquidity_usd = liquidity_usd,
+    market_cap = market_cap,
+    fdv = fdv,
+    txns_5m_buys = txns_5m_buys,
+    txns_5m_sells = txns_5m_sells,
+    txns_1h_buys = txns_1h_buys,
+    txns_1h_sells = txns_1h_sells,
+    txns_24h_buys = txns_24h_buys,
+    txns_24h_sells = txns_24h_sells,
+    pool_created_at = utc_datetime(age_hours * 3600),
+    last_updated = utc_datetime(math.max(1, age_hours - 1) * 3600),
+    pool_type = "AMM",
+
+    numeric_seed = numeric_seed or index,
+    heat_score = heat_score,
+    volatility_hint = volatility_hint,
+    age_hours = age_hours,
+  }
+end
+
 local function build_pools(tokens, cfg)
   local quote_tokens, base_tokens = split_tokens(tokens)
   if #quote_tokens == 0 or #base_tokens == 0 then
     return {}
   end
-  local pools = {}
 
+  local pools = {}
   for index = 1, cfg.pool_count do
     local base_token = base_tokens[((index - 1) % #base_tokens) + 1]
     local quote_token = quote_tokens[(((index - 1) * 5) % #quote_tokens) + 1]
-    local heat_multiplier
+    pools[#pools + 1] = build_pool_record(index, base_token, quote_token, index, cfg)
+  end
 
-    if base_token.tier == "head" then
-      heat_multiplier = 1.00
-    elseif base_token.tier == "mid" then
-      heat_multiplier = 0.72
-    else
-      heat_multiplier = 0.42
-    end
+  return pools
+end
 
-    local heat_score = clamp(heat_multiplier + ((index * 7) % 11) * 0.035, 0.15, 1.35)
-    local volatility_score = clamp(0.12 + ((index * 9) % 17) * 0.045, 0.12, 0.95)
-    local liquidity_usd = math.floor((base_token.price_seed_usd * 45000 * heat_score) + (index % 9) * 25000)
-    local volume_24h_usd = math.floor(liquidity_usd * (0.08 + heat_score * 0.17))
-    local age_hours = 24 + (index * 11 % 1440)
+local function normalize_imported_pools(imported_pools, token_by_address)
+  local pools = {}
 
-    pools[#pools + 1] = {
-      address = make_pool_address(index),
-      token_base_address = base_token.address,
-      token_quote_address = quote_token.address,
-      price_usd = clamp(base_token.price_seed_usd / quote_token.price_seed_usd, 0.00000001, 250000.0),
-      liquidity_usd = liquidity_usd,
-      volume_24h_usd = volume_24h_usd,
-      heat_score = heat_score,
-      volatility_score = volatility_score,
-      age_hours = age_hours,
-      created_at = utc_datetime(age_hours * 3600),
-      updated_at = utc_datetime(math.max(1, age_hours - 4) * 3600),
-    }
+  for _, pool in ipairs(imported_pools or {}) do
+    local base_token = token_by_address[pool.token_base_address] or {symbol = "BASE", price_seed_usd = 1.0, tier = "mid"}
+    local quote_token = token_by_address[pool.token_quote_address] or {symbol = "QUOTE", price_seed_usd = 1.0, tier = "head"}
+    local numeric_seed = tonumber(pool.numeric_seed) or tonumber(tostring(pool.address):match("(%d+)$")) or (#pools + 1)
+    local record = build_pool_record(#pools + 1, base_token, quote_token, numeric_seed)
+    local snapshot_at = db_datetime_from_snapshot(pool.snapshot_at)
+
+    record.address = pool.address
+    record.dex = pool.dex or pool.dex_id or record.dex
+    record.token_base_address = pool.token_base_address
+    record.token_quote_address = pool.token_quote_address
+    record.token_base_symbol = pool.token_base_symbol or base_token.symbol
+    record.token_quote_symbol = pool.token_quote_symbol or quote_token.symbol
+    record.price_usd = tonumber(pool.price_usd) or record.price_usd
+    record.liquidity_usd = tonumber(pool.liquidity_usd) or record.liquidity_usd
+    record.volume_24h = tonumber(pool.volume_24h) or tonumber(pool.volume_24h_usd) or record.volume_24h
+    record.volume_6h = tonumber(pool.volume_6h) or math.max(250.0, record.volume_24h * 0.43)
+    record.volume_1h = tonumber(pool.volume_1h) or math.max(80.0, record.volume_24h * 0.11)
+    record.volume_5m = tonumber(pool.volume_5m) or math.max(20.0, record.volume_24h * 0.018)
+    record.market_cap = tonumber(pool.market_cap) or record.market_cap
+    record.fdv = tonumber(pool.fdv) or record.fdv
+    record.pool_created_at = db_datetime_from_snapshot(pool.pool_created_at or pool.pair_created_at or snapshot_at)
+    record.last_updated = snapshot_at
+    record.pool_type = pool.pool_type or "AMM"
+    record.price_change_24h = tonumber(pool.price_change_24h) or record.price_change_24h
+    record.price_change_6h = tonumber(pool.price_change_6h) or clamp(record.price_change_24h * 0.56, -30, 110)
+    record.price_change_1h = tonumber(pool.price_change_1h) or clamp(record.price_change_24h * 0.18, -14, 35)
+    record.price_change_5m = tonumber(pool.price_change_5m) or clamp(record.price_change_1h * 0.22, -6, 10)
+    record.txns_24h_buys = tonumber(pool.txns_24h_buys) or tonumber(pool.txns_24h_buy_count) or record.txns_24h_buys
+    record.txns_24h_sells = tonumber(pool.txns_24h_sells) or tonumber(pool.txns_24h_sell_count) or record.txns_24h_sells
+    record.txns_1h_buys = tonumber(pool.txns_1h_buys) or record.txns_1h_buys
+    record.txns_1h_sells = tonumber(pool.txns_1h_sells) or record.txns_1h_sells
+    record.txns_5m_buys = tonumber(pool.txns_5m_buys) or record.txns_5m_buys
+    record.txns_5m_sells = tonumber(pool.txns_5m_sells) or record.txns_5m_sells
+    record.imported = true
+
+    pools[#pools + 1] = record
   end
 
   return pools
@@ -283,6 +379,7 @@ local function build_merged_pools(tokens, cfg, imported_pools)
 
   local pools = {}
   local used_addresses = {}
+
   for _, pool in ipairs(imported_pools) do
     used_addresses[pool.address] = true
     pools[#pools + 1] = pool
@@ -297,25 +394,11 @@ local function build_merged_pools(tokens, cfg, imported_pools)
   if #quote_tokens == 0 or #base_tokens == 0 then
     return pools
   end
+
   local synthetic_index = 1
   while #pools < target_count do
     local base_token = base_tokens[((synthetic_index - 1) % #base_tokens) + 1]
     local quote_token = quote_tokens[(((synthetic_index - 1) * 5) % #quote_tokens) + 1]
-    local heat_multiplier
-
-    if base_token.tier == "head" then
-      heat_multiplier = 1.00
-    elseif base_token.tier == "mid" then
-      heat_multiplier = 0.72
-    else
-      heat_multiplier = 0.42
-    end
-
-    local heat_score = clamp(heat_multiplier + ((synthetic_index * 7) % 11) * 0.035, 0.15, 1.35)
-    local volatility_score = clamp(0.12 + ((synthetic_index * 9) % 17) * 0.045, 0.12, 0.95)
-    local liquidity_usd = math.floor((base_token.price_seed_usd * 45000 * heat_score) + (synthetic_index % 9) * 25000)
-    local volume_24h_usd = math.floor(liquidity_usd * (0.08 + heat_score * 0.17))
-    local age_hours = 24 + (synthetic_index * 11 % 1440)
     local address = make_pool_address(synthetic_index)
 
     while used_addresses[address] do
@@ -323,19 +406,9 @@ local function build_merged_pools(tokens, cfg, imported_pools)
       address = make_pool_address(synthetic_index)
     end
 
-    pools[#pools + 1] = {
-      address = address,
-      token_base_address = base_token.address,
-      token_quote_address = quote_token.address,
-      price_usd = clamp(base_token.price_seed_usd / quote_token.price_seed_usd, 0.00000001, 250000.0),
-      liquidity_usd = liquidity_usd,
-      volume_24h_usd = volume_24h_usd,
-      heat_score = heat_score,
-      volatility_score = volatility_score,
-      age_hours = age_hours,
-      created_at = utc_datetime(age_hours * 3600),
-      updated_at = utc_datetime(math.max(1, age_hours - 4) * 3600),
-    }
+    local pool = build_pool_record(synthetic_index, base_token, quote_token, synthetic_index, cfg)
+    pool.address = address
+    pools[#pools + 1] = pool
     used_addresses[address] = true
     synthetic_index = synthetic_index + 1
   end
@@ -350,52 +423,45 @@ local function build_token_safety(tokens, pools)
 
   for _, pool in ipairs(pools) do
     pool_count_by_token[pool.token_base_address] = (pool_count_by_token[pool.token_base_address] or 0) + 1
-    heat_by_token[pool.token_base_address] = (heat_by_token[pool.token_base_address] or 0) + pool.heat_score
+    heat_by_token[pool.token_base_address] = (heat_by_token[pool.token_base_address] or 0) + (pool.heat_score or 0.3)
   end
 
   for _, token in ipairs(tokens) do
     local pool_count = pool_count_by_token[token.address] or 0
-    local avg_heat = 0
-    local base_score
+    local avg_heat = pool_count > 0 and ((heat_by_token[token.address] or 0) / pool_count) or 0.20
     local holder_count
-    local risk_level
+    local top10_holder_pct
+    local risk_score
 
-    if pool_count > 0 then
-      avg_heat = heat_by_token[token.address] / pool_count
-    end
-
-    if token.tier == "head" then
-      base_score = 86
+    if token.is_quote == 1 then
+      holder_count = 25000 + pool_count * 2500
+      top10_holder_pct = 6.5
+      risk_score = 5
+    elseif token.tier == "head" then
       holder_count = 18000 + pool_count * 3200
+      top10_holder_pct = clamp(11.0 - avg_heat * 2.0, 4.5, 14.0)
+      risk_score = clamp(math.floor(18 - avg_heat * 5), 6, 22)
     elseif token.tier == "mid" then
-      base_score = 70
       holder_count = 3500 + pool_count * 900
+      top10_holder_pct = clamp(24.0 - avg_heat * 3.0, 12.0, 32.0)
+      risk_score = clamp(math.floor(38 - avg_heat * 8), 18, 48)
     else
-      base_score = 48
       holder_count = 400 + pool_count * 220
-    end
-
-    local safety_score = clamp(base_score + avg_heat * 6 + (token.is_quote == 1 and 8 or 0), 22, 99.5)
-    if safety_score >= 82 then
-      risk_level = "low"
-    elseif safety_score >= 62 then
-      risk_level = "medium"
-    else
-      risk_level = "high"
+      top10_holder_pct = clamp(52.0 - avg_heat * 4.0, 25.0, 68.0)
+      risk_score = clamp(math.floor(72 - avg_heat * 6), 42, 84)
     end
 
     safety_rows[#safety_rows + 1] = {
       token_address = token.address,
-      safety_score = safety_score,
       holder_count = holder_count,
-      risk_level = risk_level,
-      flags_json = string.format(
-        '{"tier":"%s","quoted":%s,"pool_count":%d}',
-        token.tier,
-        token.is_quote == 1 and "true" or "false",
-        pool_count
-      ),
+      is_mintable = token.is_quote == 1 and 0 or ((pool_count + #token.symbol) % 7 == 0 and 1 or 0),
+      is_freezable = token.is_quote == 1 and 0 or ((pool_count + #token.name) % 9 == 0 and 1 or 0),
+      top10_holder_pct = top10_holder_pct,
       updated_at = utc_datetime(0),
+      is_verified = (token.is_quote == 1 or token.tier == "head") and 1 or 0,
+      is_lp_burned = pool_count > 0 and 1 or 0,
+      lp_locked = pool_count > 1 and 1 or 0,
+      risk_score = risk_score,
     }
   end
 
@@ -405,15 +471,16 @@ end
 local function insert_tokens(con, tokens)
   for _, token in ipairs(tokens) do
     con:query(string.format(
-      "INSERT INTO tokens (address, symbol, name, chain_id, tier, is_quote, created_at, updated_at) VALUES (%s, %s, %s, %d, %s, %d, %s, %s)",
+      "INSERT INTO tokens (address, name, symbol, decimals, logo_url, coingecko_id, created_at, search_popularity, category) VALUES (%s, %s, %s, %d, %s, %s, %s, %d, %s)",
       sql_quote(token.address),
-      sql_quote(token.symbol),
       sql_quote(token.name),
-      token.chain_id,
-      sql_quote(token.tier),
-      token.is_quote,
+      sql_quote(token.symbol),
+      tonumber(token.decimals) or 9,
+      sql_value(token.logo_url),
+      sql_value(token.coingecko_id),
       sql_quote(token.created_at),
-      sql_quote(token.updated_at)
+      tonumber(token.search_popularity) or 0,
+      sql_quote(token.category or token_category(token))
     ))
   end
 end
@@ -421,18 +488,34 @@ end
 local function insert_pools(con, pools)
   for _, pool in ipairs(pools) do
     con:query(string.format(
-      "INSERT INTO pools (address, token_base_address, token_quote_address, price_usd, liquidity_usd, volume_24h_usd, heat_score, volatility_score, age_hours, created_at, updated_at) VALUES (%s, %s, %s, %.10f, %.2f, %.2f, %.4f, %.4f, %d, %s, %s)",
+      "INSERT INTO pools (address, dex, token_base_symbol, token_base_address, token_quote_symbol, token_quote_address, price_usd, price_change_5m, price_change_1h, price_change_6h, price_change_24h, volume_5m, volume_1h, volume_6h, volume_24h, liquidity_usd, market_cap, fdv, txns_5m_buys, txns_5m_sells, txns_1h_buys, txns_1h_sells, txns_24h_buys, txns_24h_sells, pool_created_at, last_updated, pool_type) VALUES (%s, %s, %s, %s, %s, %s, %.10f, %.4f, %.4f, %.4f, %.4f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %d, %d, %d, %d, %d, %d, %s, %s, %s)",
       sql_quote(pool.address),
-      sql_quote(pool.token_base_address),
-      sql_quote(pool.token_quote_address),
-      pool.price_usd,
-      pool.liquidity_usd,
-      pool.volume_24h_usd,
-      pool.heat_score,
-      pool.volatility_score,
-      pool.age_hours,
-      sql_quote(pool.created_at),
-      sql_quote(pool.updated_at)
+      sql_value(pool.dex),
+      sql_value(pool.token_base_symbol),
+      sql_value(pool.token_base_address),
+      sql_value(pool.token_quote_symbol),
+      sql_value(pool.token_quote_address),
+      tonumber(pool.price_usd) or 0,
+      tonumber(pool.price_change_5m) or 0,
+      tonumber(pool.price_change_1h) or 0,
+      tonumber(pool.price_change_6h) or 0,
+      tonumber(pool.price_change_24h) or 0,
+      tonumber(pool.volume_5m) or 0,
+      tonumber(pool.volume_1h) or 0,
+      tonumber(pool.volume_6h) or 0,
+      tonumber(pool.volume_24h) or 0,
+      tonumber(pool.liquidity_usd) or 0,
+      tonumber(pool.market_cap) or 0,
+      tonumber(pool.fdv) or 0,
+      tonumber(pool.txns_5m_buys) or 0,
+      tonumber(pool.txns_5m_sells) or 0,
+      tonumber(pool.txns_1h_buys) or 0,
+      tonumber(pool.txns_1h_sells) or 0,
+      tonumber(pool.txns_24h_buys) or 0,
+      tonumber(pool.txns_24h_sells) or 0,
+      sql_value(pool.pool_created_at),
+      sql_value(pool.last_updated),
+      sql_value(pool.pool_type or "AMM")
     ))
   end
 end
@@ -440,13 +523,17 @@ end
 local function insert_token_safety(con, safety_rows)
   for _, row in ipairs(safety_rows) do
     con:query(string.format(
-      "INSERT INTO token_safety (token_address, safety_score, holder_count, risk_level, flags_json, updated_at) VALUES (%s, %.4f, %d, %s, %s, %s)",
+      "INSERT INTO token_safety (token_address, holder_count, is_mintable, is_freezable, top10_holder_pct, updated_at, is_verified, is_lp_burned, lp_locked, risk_score) VALUES (%s, %d, %d, %d, %.2f, %s, %d, %d, %d, %d)",
       sql_quote(row.token_address),
-      row.safety_score,
-      row.holder_count,
-      sql_quote(row.risk_level),
-      sql_quote(row.flags_json),
-      sql_quote(row.updated_at)
+      tonumber(row.holder_count) or 0,
+      tonumber(row.is_mintable) or 0,
+      tonumber(row.is_freezable) or 0,
+      tonumber(row.top10_holder_pct) or 0,
+      sql_quote(row.updated_at),
+      tonumber(row.is_verified) or 0,
+      tonumber(row.is_lp_burned) or 0,
+      tonumber(row.lp_locked) or 0,
+      tonumber(row.risk_score) or 0
     ))
   end
 end
@@ -459,8 +546,9 @@ function M.seed(con, cfg)
 
   local raw_tokens = build_static_tokens()
   local imported_tokens = imported_catalog and normalize_imported_tokens(imported_catalog.tokens) or nil
-  local imported_pools = imported_catalog and normalize_imported_pools(imported_catalog.pools) or nil
   local tokens = finalize_token_records(raw_tokens, cfg, imported_tokens)
+  local token_by_address = build_token_index(tokens)
+  local imported_pools = imported_catalog and normalize_imported_pools(imported_catalog.pools, token_by_address) or nil
   local pools = build_merged_pools(tokens, cfg, imported_pools)
   local safety_rows = build_token_safety(tokens, pools)
 

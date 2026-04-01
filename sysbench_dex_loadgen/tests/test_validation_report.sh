@@ -12,7 +12,7 @@ if [ -n "$PASS" ]; then
   MYSQL+=(-p"$PASS")
 fi
 
-mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
+mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "DROP DATABASE IF EXISTS \`$DB\`; CREATE DATABASE \`$DB\`;"
 
 output="$(sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-host="$HOST" \
@@ -26,3 +26,7 @@ output="$(sysbench sysbench_dex_loadgen/prepare_full.lua \
 grep -q "Validation Summary" <<<"$output"
 grep -q "swap_transactions" <<<"$output"
 grep -q "price_history" <<<"$output"
+grep -q "pool_stats_live" <<<"$output"
+grep -q "pattern_embeddings" <<<"$output"
+grep -q "pattern_shape_embeddings" <<<"$output"
+grep -q "pool_snapshots" <<<"$output"

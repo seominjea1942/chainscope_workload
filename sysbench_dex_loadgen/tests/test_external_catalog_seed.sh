@@ -15,15 +15,7 @@ fi
 
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 
-"${MYSQL[@]}" "$DB" <<'SQL'
-DROP TABLE IF EXISTS defi_events;
-DROP TABLE IF EXISTS wallet_profiles;
-DROP TABLE IF EXISTS swap_transactions;
-DROP TABLE IF EXISTS price_history;
-DROP TABLE IF EXISTS token_safety;
-DROP TABLE IF EXISTS pools;
-DROP TABLE IF EXISTS tokens;
-SQL
+"${MYSQL[@]}" "$DB" < sysbench_dex_loadgen/tests/drop_all.sql
 
 sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-host="$HOST" \
@@ -45,6 +37,9 @@ SELECT COUNT(*) >= 5 FROM pools;
 SELECT COUNT(*) = 3
 FROM pools
 WHERE address IN ('pool-alpha-aaa', 'pool-alpha-bbb', 'pool-beta-ccc');
+SELECT COUNT(*) > 0 FROM tokens WHERE logo_url IS NOT NULL;
+SELECT COUNT(*) > 0 FROM pools WHERE dex IS NOT NULL;
+SELECT COUNT(*) > 0 FROM token_safety WHERE is_verified = 1;
 SELECT COUNT(*) = 0
 FROM pools p
 LEFT JOIN tokens t1 ON p.token_base_address = t1.address
@@ -57,3 +52,6 @@ test "${results[0]}" = "1"
 test "${results[1]}" = "1"
 test "${results[2]}" = "1"
 test "${results[3]}" = "1"
+test "${results[4]}" = "1"
+test "${results[5]}" = "1"
+test "${results[6]}" = "1"

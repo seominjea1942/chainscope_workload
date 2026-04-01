@@ -1,0 +1,13 @@
+{
+  "schema_version": "solana-dex-catalog.v1",
+  "counts": {
+    "tokens": 4,
+    "pools": 3
+  },
+  "digests": {
+    "tokens": "fixture-tokens-digest",
+    "pools": "fixture-pools-digest"
+  },
+  "seed_tokens": 2,
+  "warnings": []
+}

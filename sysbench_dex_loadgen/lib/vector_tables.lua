@@ -1,0 +1,252 @@
+local sql_util = require("sql_util")
+
+local M = {}
+
+local sql_quote = sql_util.quote
+local sql_value = sql_util.value
+
+local function stable_hash(text)
+  local hash = 146959810
+  for index = 1, #text do
+    hash = (hash * 131 + text:byte(index)) % 2147483647
+  end
+  return hash
+end
+
+function M.embedding_literal(dim, seed)
+  local values = {}
+  local base = tonumber(seed) or stable_hash(tostring(seed or "0"))
+  for index = 1, dim do
+    local angle = (base * 0.00013) + (index * 0.071)
+    local value = math.sin(angle) * math.cos(angle * 0.37)
+    values[index] = string.format("%.6f", value)
+  end
+  return "[" .. table.concat(values, ",") .. "]"
+end
+
+local sorted_copy = sql_util.sorted_copy
+
+local function token_seed(token, index)
+  return stable_hash(string.format("%s:%s:%s:%s", token.address or index, token.symbol or "", token.name or "", index))
+end
+
+local function pool_seed(pool, index)
+  return stable_hash(string.format(
+    "%s:%s:%s:%s:%s:%s",
+    pool.address or index,
+    pool.dex or "",
+    pool.token_base_symbol or "",
+    pool.token_quote_symbol or "",
+    tostring(pool.volume_24h or 0),
+    tostring(pool.price_change_24h or 0)
+  ))
+end
+
+local function history_by_pool(price_history)
+  local grouped = {}
+  for _, candle in ipairs(price_history or {}) do
+    local bucket = grouped[candle.pool_address]
+    if not bucket then
+      bucket = {}
+      grouped[candle.pool_address] = bucket
+    end
+    bucket[#bucket + 1] = candle
+  end
+
+  for _, candles in pairs(grouped) do
+    table.sort(candles, function(left, right)
+      return tonumber(left.timestamp) < tonumber(right.timestamp)
+    end)
+  end
+
+  return grouped
+end
+
+local function average_step_change(candles)
+  if #candles < 2 then
+    return 0
+  end
+
+  local total = 0
+  local count = 0
+  for index = 2, #candles do
+    local previous = tonumber(candles[index - 1].close) or tonumber(candles[index - 1].open) or 0
+    local current = tonumber(candles[index].close) or tonumber(candles[index].open) or 0
+    if previous ~= 0 then
+      total = total + ((current - previous) / previous)
+      count = count + 1
+    end
+  end
+
+  return count > 0 and (total / count) or 0
+end
+
+local function volatility_score(candles)
+  if #candles == 0 then
+    return 0
+  end
+  local closes = {}
+  local sum = 0
+  for index, candle in ipairs(candles) do
+    local value = tonumber(candle.close) or tonumber(candle.open) or 0
+    closes[index] = value
+    sum = sum + value
+  end
+  local mean = sum / #closes
+  local variance = 0
+  for _, value in ipairs(closes) do
+    variance = variance + ((value - mean) ^ 2)
+  end
+  return math.sqrt(variance / #closes)
+end
+
+function M.build_token_embeddings(tokens, cfg)
+  local dim = tonumber((cfg or {}).token_embedding_dim) or 1536
+  local rows = {}
+  for index, token in ipairs(sorted_copy(tokens, "address")) do
+    rows[#rows + 1] = {
+      address = token.address,
+      embedding = M.embedding_literal(dim, token_seed(token, index)),
+    }
+  end
+  return rows
+end
+
+function M.build_pattern_embeddings(pools, cfg)
+  local dim = tonumber((cfg or {}).pattern_embedding_dim) or 32
+  local rows = {}
+  for index, pool in ipairs(sorted_copy(pools, "address")) do
+    local pair_name = string.format("%s/%s", pool.token_base_symbol or "BASE", pool.token_quote_symbol or "QUOTE")
+    rows[#rows + 1] = {
+      pool_address = pool.address,
+      token_base_address = pool.token_base_address,
+      token_base_symbol = pool.token_base_symbol,
+      token_quote_symbol = pool.token_quote_symbol,
+      pair_name = pair_name,
+      dex = pool.dex or "unknown",
+      chain = pool.chain or "solana",
+      embedding = M.embedding_literal(dim, pool_seed(pool, index)),
+      volume_24h = tonumber(pool.volume_24h) or 0,
+      liquidity_usd = tonumber(pool.liquidity_usd) or 0,
+      market_cap = tonumber(pool.market_cap) or 0,
+      price_usd = tonumber(pool.price_usd) or 0,
+      price_change_5m = tonumber(pool.price_change_5m) or 0,
+      price_change_1h = tonumber(pool.price_change_1h) or 0,
+      price_change_6h = tonumber(pool.price_change_6h) or 0,
+      price_change_24h = tonumber(pool.price_change_24h) or 0,
+    }
+  end
+  return rows
+end
+
+function M.build_pattern_shape_embeddings(pools, price_history, cfg)
+  local dim = tonumber((cfg or {}).shape_embedding_dim) or 32
+  local grouped = history_by_pool(price_history)
+  local rows = {}
+
+  for index, pool in ipairs(sorted_copy(pools, "address")) do
+    local candles = grouped[pool.address] or {}
+    local candle_count = #candles
+    local latest = candles[candle_count] or {}
+    local seed = stable_hash(string.format(
+      "%s:%s:%s:%s:%s:%s",
+      pool.address or index,
+      tostring(candle_count),
+      tostring(latest.close or pool.price_usd or 0),
+      tostring(latest.volume or pool.volume_24h or 0),
+      tostring(pool.price_change_24h or 0),
+      tostring(volatility_score(candles))
+    ))
+    rows[#rows + 1] = {
+      pool_address = pool.address,
+      token_base_symbol = pool.token_base_symbol,
+      token_quote_symbol = pool.token_quote_symbol,
+      pair_name = string.format("%s/%s", pool.token_base_symbol or "BASE", pool.token_quote_symbol or "QUOTE"),
+      dex = pool.dex or "unknown",
+      embedding = M.embedding_literal(dim, seed),
+      volume_24h = tonumber(pool.volume_24h) or 0,
+      liquidity_usd = tonumber(pool.liquidity_usd) or 0,
+      price_usd = tonumber(pool.price_usd) or 0,
+      price_change_24h = tonumber(pool.price_change_24h) or 0,
+      ohlcv_source = "sysbench",
+      candle_count = candle_count,
+      updated_at = candles[candle_count] and tonumber(candles[candle_count].timestamp) or 0,
+    }
+  end
+
+  return rows
+end
+
+local function insert_rows(con, table_name, columns, rows, timestamp_columns)
+  if #rows == 0 then
+    return 0
+  end
+
+  local values_sql = {}
+  for _, row in ipairs(rows) do
+    local parts = {}
+    for _, column in ipairs(columns) do
+      local value = row[column]
+      if timestamp_columns and timestamp_columns[column] then
+        value = value == nil and nil or os.date("!%Y-%m-%d %H:%M:%S", math.floor(tonumber(value) or 0))
+      end
+      parts[#parts + 1] = sql_value(value)
+    end
+    values_sql[#values_sql + 1] = "(" .. table.concat(parts, ", ") .. ")"
+  end
+
+  con:query(
+    string.format(
+      "INSERT INTO %s (%s) VALUES %s",
+      table_name,
+      table.concat(columns, ", "),
+      table.concat(values_sql, ",")
+    )
+  )
+
+  return #rows
+end
+
+function M.seed(con, ctx)
+  ctx = ctx or {}
+  local tokens = ctx.tokens or {}
+  local pools = ctx.pools or {}
+  local price_history = ctx.price_history or {}
+
+  local token_embeddings = M.build_token_embeddings(tokens, ctx)
+  local pattern_embeddings = M.build_pattern_embeddings(pools, ctx)
+  local pattern_shape_embeddings = M.build_pattern_shape_embeddings(pools, price_history, ctx)
+
+  con:query("DELETE FROM pattern_shape_embeddings")
+  con:query("DELETE FROM pattern_embeddings")
+
+  for _, row in ipairs(token_embeddings) do
+    con:query(string.format(
+      "UPDATE tokens SET embedding = %s WHERE address = %s",
+      sql_quote(row.embedding),
+      sql_quote(row.address)
+    ))
+  end
+
+  local pattern_count = insert_rows(
+    con,
+    "pattern_embeddings",
+    {"pool_address", "token_base_address", "token_base_symbol", "token_quote_symbol", "pair_name", "dex", "chain", "embedding", "volume_24h", "liquidity_usd", "market_cap", "price_usd", "price_change_5m", "price_change_1h", "price_change_6h", "price_change_24h"},
+    pattern_embeddings
+  )
+  local shape_count = insert_rows(
+    con,
+    "pattern_shape_embeddings",
+    {"pool_address", "token_base_symbol", "token_quote_symbol", "pair_name", "dex", "embedding", "volume_24h", "liquidity_usd", "price_usd", "price_change_24h", "ohlcv_source", "candle_count", "updated_at"},
+    pattern_shape_embeddings,
+    {updated_at = true}
+  )
+
+  return {
+    tokens = #token_embeddings,
+    pattern_embeddings = pattern_count,
+    pattern_shape_embeddings = shape_count,
+  }
+end
+
+return M

@@ -33,4 +33,8 @@ M.synthetic_suffixes = {
   "Wave", "Grid", "Scope", "Link", "Forge", "Mesh", "Flow", "Core",
 }
 
+M.dex_names = {
+  "Raydium", "Meteora", "Orca", "pumpfun", "pumpswap",
+}
+
 return M

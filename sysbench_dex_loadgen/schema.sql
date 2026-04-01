@@ -1,89 +1,240 @@
+-- Chainscope schema v2 — matches live TiDB Cloud Starter cluster.
+-- If upgrading from an older workload schema, DROP all tables first.
+
 CREATE TABLE IF NOT EXISTS tokens (
-  address VARCHAR(64) NOT NULL PRIMARY KEY,
-  symbol VARCHAR(32) NOT NULL,
-  name VARCHAR(128) NOT NULL,
-  chain_id BIGINT NOT NULL DEFAULT 1,
-  tier VARCHAR(16) NOT NULL,
-  is_quote TINYINT(1) NOT NULL DEFAULT 0,
-  created_at DATETIME NOT NULL,
-  updated_at DATETIME NOT NULL
+  `address` varchar(64) NOT NULL,
+  `name` varchar(128) DEFAULT NULL,
+  `symbol` varchar(32) DEFAULT NULL,
+  `decimals` int DEFAULT 9,
+  `logo_url` varchar(512) DEFAULT NULL,
+  `coingecko_id` varchar(128) DEFAULT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `embedding` vector(1536) DEFAULT NULL,
+  `search_popularity` int unsigned DEFAULT 0,
+  `category` varchar(50) DEFAULT NULL,
+  PRIMARY KEY (`address`),
+  KEY `idx_symbol` (`symbol`),
+  FULLTEXT INDEX `idx_tokens_fts`(`name`) WITH PARSER STANDARD,
+  VECTOR INDEX `idx_tokens_embedding`((VEC_COSINE_DISTANCE(`embedding`)))
 );
 
 CREATE TABLE IF NOT EXISTS pools (
-  address VARCHAR(64) NOT NULL PRIMARY KEY,
-  token_base_address VARCHAR(64) NOT NULL,
-  token_quote_address VARCHAR(64) NOT NULL,
-  price_usd DECIMAL(24, 10) NOT NULL,
-  liquidity_usd DECIMAL(24, 2) NOT NULL,
-  volume_24h_usd DECIMAL(24, 2) NOT NULL,
-  heat_score DECIMAL(10, 4) NOT NULL,
-  volatility_score DECIMAL(10, 4) NOT NULL,
-  age_hours INT NOT NULL,
-  created_at DATETIME NOT NULL,
-  updated_at DATETIME NOT NULL,
-  INDEX idx_pools_base (token_base_address),
-  INDEX idx_pools_quote (token_quote_address)
-);
-
-CREATE TABLE IF NOT EXISTS token_safety (
-  token_address VARCHAR(64) NOT NULL PRIMARY KEY,
-  safety_score DECIMAL(10, 4) NOT NULL,
-  holder_count BIGINT NOT NULL,
-  risk_level VARCHAR(16) NOT NULL,
-  flags_json TEXT NULL,
-  updated_at DATETIME NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS price_history (
-  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  pool_address VARCHAR(64) NOT NULL,
-  candle_start DATETIME NOT NULL,
-  interval_min INT NOT NULL,
-  open_price_usd DECIMAL(24, 10) NOT NULL,
-  high_price_usd DECIMAL(24, 10) NOT NULL,
-  low_price_usd DECIMAL(24, 10) NOT NULL,
-  close_price_usd DECIMAL(24, 10) NOT NULL,
-  volume_usd DECIMAL(24, 2) NOT NULL,
-  created_at DATETIME NOT NULL,
-  UNIQUE KEY uq_price_history_pool_time (pool_address, candle_start),
-  INDEX idx_price_history_pool (pool_address)
+  `address` varchar(64) NOT NULL,
+  `dex` varchar(32) DEFAULT NULL,
+  `token_base_symbol` varchar(32) DEFAULT NULL,
+  `token_base_address` varchar(64) DEFAULT NULL,
+  `token_quote_symbol` varchar(32) DEFAULT NULL,
+  `token_quote_address` varchar(64) DEFAULT NULL,
+  `price_usd` double DEFAULT NULL,
+  `price_change_5m` double DEFAULT NULL,
+  `price_change_1h` double DEFAULT NULL,
+  `price_change_6h` double DEFAULT NULL,
+  `price_change_24h` double DEFAULT NULL,
+  `volume_5m` double DEFAULT NULL,
+  `volume_1h` double DEFAULT NULL,
+  `volume_6h` double DEFAULT NULL,
+  `volume_24h` double DEFAULT NULL,
+  `liquidity_usd` double DEFAULT NULL,
+  `market_cap` double DEFAULT NULL,
+  `fdv` double DEFAULT NULL,
+  `txns_5m_buys` int DEFAULT 0,
+  `txns_5m_sells` int DEFAULT 0,
+  `txns_1h_buys` int DEFAULT 0,
+  `txns_1h_sells` int DEFAULT 0,
+  `txns_24h_buys` int DEFAULT 0,
+  `txns_24h_sells` int DEFAULT 0,
+  `pool_created_at` timestamp NULL DEFAULT NULL,
+  `last_updated` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `pool_type` varchar(20) DEFAULT 'AMM',
+  PRIMARY KEY (`address`),
+  KEY `idx_volume` (`volume_24h`),
+  KEY `idx_liquidity` (`liquidity_usd`),
+  KEY `idx_base_token` (`token_base_address`),
+  KEY `idx_quote_token` (`token_quote_address`),
+  KEY `idx_dex` (`dex`),
+  KEY `idx_price_change_24h` (`price_change_24h`),
+  KEY `idx_screener_composite` (`volume_24h`, `liquidity_usd`, `pool_created_at`),
+  FULLTEXT INDEX `idx_pools_fts`(`token_base_symbol`) WITH PARSER STANDARD
 );
 
 CREATE TABLE IF NOT EXISTS swap_transactions (
-  tx_id VARCHAR(96) NOT NULL PRIMARY KEY,
-  pool_address VARCHAR(64) NOT NULL,
-  trader_wallet VARCHAR(64) NOT NULL,
-  side VARCHAR(8) NOT NULL,
-  amount_in DECIMAL(30, 10) NOT NULL,
-  amount_out DECIMAL(30, 10) NOT NULL,
-  price_usd DECIMAL(24, 10) NOT NULL,
-  usd_value DECIMAL(24, 2) NOT NULL,
-  block_time DATETIME NOT NULL,
-  created_at DATETIME NOT NULL,
-  INDEX idx_swap_pool_time (pool_address, block_time),
-  INDEX idx_swap_wallet (trader_wallet)
-);
-
-CREATE TABLE IF NOT EXISTS wallet_profiles (
-  wallet_address VARCHAR(64) NOT NULL PRIMARY KEY,
-  label VARCHAR(32) NOT NULL,
-  trade_count BIGINT NOT NULL,
-  total_volume_usd DECIMAL(24, 2) NOT NULL,
-  realized_pnl_usd DECIMAL(24, 2) NOT NULL,
-  last_active_at DATETIME NOT NULL,
-  updated_at DATETIME NOT NULL
+  `id` bigint NOT NULL AUTO_RANDOM(5),
+  `signature` varchar(128) DEFAULT NULL,
+  `timestamp` bigint DEFAULT NULL,
+  `pool_address` varchar(64) DEFAULT NULL,
+  `dex` varchar(32) DEFAULT NULL,
+  `side` enum('buy','sell') DEFAULT NULL,
+  `base_amount` double DEFAULT NULL,
+  `quote_amount` double DEFAULT NULL,
+  `usd_value` double DEFAULT NULL,
+  `trader_wallet` varchar(64) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_pool_time` (`pool_address`, `timestamp`),
+  KEY `idx_trader` (`trader_wallet`),
+  KEY `idx_timestamp` (`timestamp`),
+  UNIQUE KEY `signature` (`signature`)
 );
 
 CREATE TABLE IF NOT EXISTS defi_events (
-  event_id VARCHAR(96) NOT NULL PRIMARY KEY,
-  event_type VARCHAR(32) NOT NULL,
-  pool_address VARCHAR(64) NULL,
-  wallet_address VARCHAR(64) NULL,
-  severity VARCHAR(16) NOT NULL,
-  headline VARCHAR(255) NOT NULL,
-  usd_value DECIMAL(24, 2) NOT NULL,
-  occurred_at DATETIME NOT NULL,
-  created_at DATETIME NOT NULL,
-  INDEX idx_defi_events_pool_time (pool_address, occurred_at),
-  INDEX idx_defi_events_type_time (event_type, occurred_at)
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `event_type` enum('swap','whale','large_trade','smart_money','liquidity_add','liquidity_remove','new_pool') DEFAULT NULL,
+  `severity` varchar(16) DEFAULT NULL,
+  `description` text DEFAULT NULL,
+  `timestamp` bigint DEFAULT NULL,
+  `pool_address` varchar(64) DEFAULT NULL,
+  `dex` varchar(32) DEFAULT NULL,
+  `trader_wallet` varchar(64) DEFAULT NULL,
+  `usd_value` double DEFAULT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_type_time` (`event_type`, `created_at`),
+  KEY `idx_pool` (`pool_address`),
+  KEY `idx_timestamp` (`timestamp`),
+  FULLTEXT INDEX `idx_events_desc_ft`(`description`) WITH PARSER STANDARD,
+  KEY `idx_events_pool_ts` (`pool_address`, `timestamp`)
+);
+
+CREATE TABLE IF NOT EXISTS token_safety (
+  `token_address` varchar(64) NOT NULL,
+  `holder_count` int DEFAULT 0,
+  `is_mintable` tinyint(1) DEFAULT 0,
+  `is_freezable` tinyint(1) DEFAULT 0,
+  `top10_holder_pct` double DEFAULT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `is_verified` tinyint(1) DEFAULT 0,
+  `is_lp_burned` tinyint(1) DEFAULT 0,
+  `lp_locked` tinyint(1) DEFAULT 0,
+  `risk_score` int DEFAULT NULL,
+  PRIMARY KEY (`token_address`)
+);
+
+CREATE TABLE IF NOT EXISTS wallet_profiles (
+  `address` varchar(64) NOT NULL,
+  `label` varchar(128) DEFAULT NULL,
+  `total_volume_usd` double DEFAULT 0,
+  `trade_count` int DEFAULT 0,
+  `first_seen` timestamp NULL DEFAULT NULL,
+  `last_seen` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`address`),
+  KEY `idx_volume` (`total_volume_usd`)
+);
+
+CREATE TABLE IF NOT EXISTS pool_stats_live (
+  `pool_address` varchar(64) NOT NULL,
+  `txn_count_24h` int DEFAULT 0,
+  `unique_traders_24h` int DEFAULT 0,
+  `buy_count_24h` int DEFAULT 0,
+  `sell_count_24h` int DEFAULT 0,
+  `buy_sell_ratio` decimal(10,4) DEFAULT 1.0,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`pool_address`)
+);
+
+CREATE TABLE IF NOT EXISTS price_history (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `pool_address` varchar(64) NOT NULL,
+  `timestamp` bigint NOT NULL,
+  `open` decimal(20,10) DEFAULT NULL,
+  `high` decimal(20,10) DEFAULT NULL,
+  `low` decimal(20,10) DEFAULT NULL,
+  `close` decimal(20,10) DEFAULT NULL,
+  `volume` decimal(16,2) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_pool_ts` (`pool_address`, `timestamp`)
+);
+
+CREATE TABLE IF NOT EXISTS pattern_embeddings (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `pool_address` varchar(64) NOT NULL,
+  `token_base_address` varchar(64) NOT NULL,
+  `token_base_symbol` varchar(32) DEFAULT NULL,
+  `token_quote_symbol` varchar(32) DEFAULT NULL,
+  `pair_name` varchar(64) DEFAULT NULL,
+  `dex` varchar(32) NOT NULL,
+  `chain` varchar(16) NOT NULL DEFAULT 'solana',
+  `embedding` vector(32) NOT NULL COMMENT 'L2-normalized pool metrics vector',
+  `volume_24h` decimal(16,2) NOT NULL DEFAULT 0,
+  `liquidity_usd` decimal(16,2) NOT NULL DEFAULT 0,
+  `market_cap` bigint NOT NULL DEFAULT 0,
+  `price_usd` decimal(20,10) NOT NULL DEFAULT 0,
+  `price_change_5m` decimal(10,4) DEFAULT 0,
+  `price_change_1h` decimal(10,4) DEFAULT 0,
+  `price_change_6h` decimal(10,4) DEFAULT 0,
+  `price_change_24h` decimal(10,4) DEFAULT 0,
+  `embedding_updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_pool` (`pool_address`),
+  KEY `idx_chain` (`chain`),
+  KEY `idx_dex` (`dex`),
+  KEY `idx_volume` (`volume_24h`),
+  KEY `idx_base_token` (`token_base_address`),
+  VECTOR INDEX `idx_embedding`((VEC_COSINE_DISTANCE(`embedding`)))
+);
+
+CREATE TABLE IF NOT EXISTS pattern_shape_embeddings (
+  `pool_address` varchar(64) NOT NULL,
+  `token_base_symbol` varchar(32) DEFAULT NULL,
+  `token_quote_symbol` varchar(32) DEFAULT NULL,
+  `pair_name` varchar(64) DEFAULT NULL,
+  `dex` varchar(32) NOT NULL,
+  `embedding` vector(32) NOT NULL COMMENT 'Z-normalized PAA price shape vector',
+  `volume_24h` decimal(16,2) NOT NULL DEFAULT 0,
+  `liquidity_usd` decimal(16,2) NOT NULL DEFAULT 0,
+  `price_usd` decimal(20,10) NOT NULL DEFAULT 0,
+  `price_change_24h` decimal(10,4) DEFAULT 0,
+  `ohlcv_source` varchar(32) DEFAULT 'geckoterminal',
+  `candle_count` int DEFAULT 0,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`pool_address`),
+  KEY `idx_volume` (`volume_24h`),
+  KEY `idx_dex` (`dex`),
+  VECTOR INDEX `idx_shape_embedding`((VEC_COSINE_DISTANCE(`embedding`)))
+);
+
+CREATE TABLE IF NOT EXISTS performance_metrics (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `metric_type` varchar(32) DEFAULT NULL,
+  `value` double DEFAULT NULL,
+  `recorded_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_type_time` (`metric_type`, `recorded_at`)
+);
+
+CREATE TABLE IF NOT EXISTS pool_snapshots (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `pool_address` varchar(64) DEFAULT NULL,
+  `snapshot_time` timestamp NULL DEFAULT NULL,
+  `price_usd` decimal(20,10) DEFAULT NULL,
+  `volume_5m` decimal(16,2) DEFAULT NULL,
+  `volume_1h` decimal(16,2) DEFAULT NULL,
+  `volume_24h` decimal(16,2) DEFAULT NULL,
+  `liquidity_usd` decimal(16,2) DEFAULT NULL,
+  `txns_5m` int DEFAULT NULL,
+  `txns_1h` int DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_pool_time` (`pool_address`, `snapshot_time`),
+  KEY `idx_time` (`snapshot_time`)
+);
+
+CREATE TABLE IF NOT EXISTS event_templates (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `event_type` varchar(32) DEFAULT NULL,
+  `token_symbol` varchar(20) DEFAULT NULL,
+  `token_logo_url` varchar(500) DEFAULT NULL,
+  `description_template` varchar(500) DEFAULT NULL,
+  `wallet_address` varchar(64) DEFAULT NULL,
+  `amount_usd` decimal(20,2) DEFAULT NULL,
+  `dex_name` varchar(50) DEFAULT NULL,
+  `tx_hash` varchar(128) DEFAULT NULL,
+  `collected_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`)
+);
+
+CREATE TABLE IF NOT EXISTS api_cache (
+  `cache_key` varchar(255) NOT NULL,
+  `value` json NOT NULL,
+  `expires_at` bigint NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`cache_key`),
+  KEY `idx_expires` (`expires_at`)
 );
