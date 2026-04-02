@@ -89,6 +89,7 @@ if [ -n "$PASS" ]; then
 fi
 
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
+"${MYSQL[@]}" "$DB" < sysbench_dex_loadgen/tests/drop_all.sql
 
 sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-host="$HOST" \
@@ -98,6 +99,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-db="$DB" \
   --profile=tiny \
   --schema-mode=portable \
+  --token-embedding-mode=synthetic \
   run >/dev/null
 
 results=($("${MYSQL[@]}" "$DB" <<'SQL'
