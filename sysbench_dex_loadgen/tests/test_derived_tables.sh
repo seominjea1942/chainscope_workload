@@ -52,7 +52,9 @@ LEFT JOIN pools p ON e.pool_address = p.address
 WHERE e.pool_address IS NOT NULL AND p.address IS NULL;
 SELECT COUNT(*) = 0
 FROM defi_events
-WHERE event_type NOT IN ('swap','whale','large_trade','smart_money','liquidity_add','liquidity_remove','new_pool');
+WHERE event_type IS NULL
+   OR event_type = ''
+   OR event_type NOT IN ('swap','whale','large_trade','smart_money','liquidity_add','liquidity_remove','new_pool');
 SQL
 ))
 

@@ -111,6 +111,22 @@ local checks = {
     count_sql = "SELECT COUNT(*) FROM defi_events",
     extra = {
       {
+        label = "distinct_event_pools",
+        sql = "SELECT COUNT(DISTINCT pool_address) FROM defi_events",
+      },
+      {
+        label = "distinct_event_types",
+        sql = "SELECT COUNT(DISTINCT event_type) FROM defi_events",
+      },
+      {
+        label = "distinct_descriptions",
+        sql = "SELECT COUNT(DISTINCT description) FROM defi_events",
+      },
+      {
+        label = "blank_event_types",
+        sql = "SELECT COUNT(*) FROM defi_events WHERE event_type IS NULL OR event_type = ''",
+      },
+      {
         label = "orphan_pools",
         sql = [[
           SELECT COUNT(*)
