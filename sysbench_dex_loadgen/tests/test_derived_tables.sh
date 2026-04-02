@@ -30,6 +30,10 @@ results=($("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT COUNT(*) > 0 FROM wallet_profiles;
 SELECT COUNT(*) > 0 FROM wallet_profiles WHERE first_seen IS NOT NULL AND last_seen IS NOT NULL;
 SELECT COUNT(*) > 0 FROM wallet_profiles WHERE first_seen <= last_seen;
+SELECT COUNT(*) > 0 FROM wallet_profiles WHERE buy_count IS NOT NULL;
+SELECT COUNT(*) > 0 FROM wallet_profiles WHERE sell_count IS NOT NULL;
+SELECT COUNT(*) > 0 FROM wallet_profiles WHERE pools_traded IS NOT NULL;
+SELECT COUNT(*) > 0 FROM wallet_profiles WHERE avg_trade_size IS NOT NULL;
 SELECT COUNT(*) > 0 FROM pool_stats_live;
 SELECT COUNT(*) > 0 FROM defi_events;
 SELECT COUNT(*) > 0
@@ -61,3 +65,8 @@ test "${results[5]}" = "1"
 test "${results[6]}" = "1"
 test "${results[7]}" = "1"
 test "${results[8]}" = "1"
+test "${results[9]}" = "1"
+test "${results[10]}" = "1"
+test "${results[11]}" = "1"
+test "${results[12]}" = "1"
+test "${results[13]}" = "1"

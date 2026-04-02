@@ -5,32 +5,40 @@ function M.seed_wallet_profiles(con, cfg)
 
   con:query(string.format([[
     INSERT INTO wallet_profiles
-      (address, label, total_volume_usd, trade_count, first_seen, last_seen)
+      (address, label, total_volume, trade_count, buy_count, sell_count, pools_traded, avg_trade_size, first_seen, last_seen)
     SELECT
       ranked.address,
-      ranked.label,
-      ranked.total_volume_usd,
+      CASE
+        WHEN ranked.total_volume >= 25000 THEN 'whale'
+        WHEN ranked.pools_traded >= 6 AND ranked.avg_trade_size >= 500 THEN 'smart_money'
+        WHEN ranked.trade_count >= 40 AND ranked.avg_trade_size < 100 THEN 'bot'
+        WHEN ranked.trade_count >= 12 THEN 'active_trader'
+        ELSE 'retail'
+      END AS label,
+      ranked.total_volume,
       ranked.trade_count,
+      ranked.buy_count,
+      ranked.sell_count,
+      ranked.pools_traded,
+      ranked.avg_trade_size,
       ranked.first_seen,
       ranked.last_seen
     FROM (
       SELECT
         st.trader_wallet AS address,
-        CASE
-          WHEN SUM(st.usd_value) >= 25000 THEN 'whale'
-          WHEN COUNT(*) >= 40 THEN 'bot'
-          WHEN SUM(st.usd_value) >= 5000 THEN 'smart_money'
-          WHEN COUNT(*) >= 12 THEN 'active_trader'
-          ELSE 'retail'
-        END AS label,
-        ROUND(SUM(st.usd_value), 2) AS total_volume_usd,
+        ROUND(SUM(st.usd_value), 2) AS total_volume,
         COUNT(*) AS trade_count,
-        FROM_UNIXTIME(MIN(st.timestamp)) AS first_seen,
-        FROM_UNIXTIME(MAX(st.timestamp)) AS last_seen
+        SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count,
+        SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count,
+        COUNT(DISTINCT st.pool_address) AS pools_traded,
+        ROUND(AVG(st.usd_value), 2) AS avg_trade_size,
+        MIN(st.timestamp) AS first_seen,
+        MAX(st.timestamp) AS last_seen
       FROM swap_transactions st
+      WHERE st.trader_wallet IS NOT NULL AND st.trader_wallet <> ''
       GROUP BY st.trader_wallet
     ) ranked
-    ORDER BY ranked.total_volume_usd DESC, ranked.trade_count DESC
+    ORDER BY ranked.total_volume DESC, ranked.trade_count DESC
     LIMIT %d
   ]], cfg.wallet_count))
 
@@ -44,25 +52,29 @@ function M.seed_pool_stats(con)
     INSERT INTO pool_stats_live
       (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
     SELECT
-      st.pool_address,
-      COUNT(*) AS txn_count_24h,
-      COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
-      SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
-      SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h,
-      ROUND(
-        CASE
-          WHEN SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) = 0
-            THEN SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END)
-          ELSE
-            SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) /
-            SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END)
-        END,
-        4
-      ) AS buy_sell_ratio,
+      p.address AS pool_address,
+      COALESCE(agg.txn_count_24h, 0) AS txn_count_24h,
+      COALESCE(agg.unique_traders_24h, 0) AS unique_traders_24h,
+      COALESCE(agg.buy_count_24h, 0) AS buy_count_24h,
+      COALESCE(agg.sell_count_24h, 0) AS sell_count_24h,
+      CASE
+        WHEN COALESCE(agg.sell_count_24h, 0) = 0 THEN COALESCE(agg.buy_count_24h, 0)
+        ELSE ROUND(agg.buy_count_24h / agg.sell_count_24h, 4)
+      END AS buy_sell_ratio,
       UTC_TIMESTAMP() AS updated_at
-    FROM swap_transactions st
-    WHERE st.timestamp >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 24 HOUR)
-    GROUP BY st.pool_address
+    FROM pools p
+    LEFT JOIN (
+      SELECT
+        st.pool_address,
+        COUNT(*) AS txn_count_24h,
+        COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
+        SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
+        SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h
+      FROM swap_transactions st
+      WHERE st.timestamp >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 24 HOUR)
+      GROUP BY st.pool_address
+    ) agg
+      ON agg.pool_address = p.address
   ]])
 
   return con:query_row("SELECT COUNT(*) FROM pool_stats_live")

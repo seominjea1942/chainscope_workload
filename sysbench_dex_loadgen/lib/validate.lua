@@ -85,6 +85,17 @@ local checks = {
     count_sql = "SELECT COUNT(*) FROM wallet_profiles",
     extra = {
       {
+        label = "rows_missing_metrics",
+        sql = [[
+          SELECT COUNT(*)
+          FROM wallet_profiles
+          WHERE buy_count IS NULL
+             OR sell_count IS NULL
+             OR pools_traded IS NULL
+             OR avg_trade_size IS NULL
+        ]],
+      },
+      {
         label = "inactive_wallets",
         sql = [[
           SELECT COUNT(*)
@@ -114,6 +125,16 @@ local checks = {
     table_name = "pool_stats_live",
     count_sql = "SELECT COUNT(*) FROM pool_stats_live",
     extra = {
+      {
+        label = "missing_pool_rows",
+        sql = [[
+          SELECT
+            GREATEST(
+              (SELECT COUNT(*) FROM pools) - (SELECT COUNT(*) FROM pool_stats_live),
+              0
+            )
+        ]],
+      },
       {
         label = "orphan_pools",
         sql = [[
