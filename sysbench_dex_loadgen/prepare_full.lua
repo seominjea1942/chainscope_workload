@@ -43,6 +43,10 @@ local function cmd_run()
   local pool_stats_count = derive.seed_pool_stats(con)
   local event_count = derive.seed_events(con, cfg)
   local snapshot = db_snapshot.capture(con)
+  for key, value in pairs(cfg) do
+    snapshot[key] = value
+  end
+  snapshot.root = root
   local vector_counts = vector_tables.seed(con, snapshot)
   local auxiliary_counts = auxiliary.seed(con, snapshot)
   validator.run(con)
