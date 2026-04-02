@@ -110,13 +110,18 @@ CREATE TABLE IF NOT EXISTS token_safety (
 
 CREATE TABLE IF NOT EXISTS wallet_profiles (
   `address` varchar(64) NOT NULL,
-  `label` varchar(128) DEFAULT NULL,
-  `total_volume_usd` double DEFAULT 0,
-  `trade_count` int DEFAULT 0,
-  `first_seen` timestamp NULL DEFAULT NULL,
-  `last_seen` timestamp NULL DEFAULT NULL,
+  `label` enum('whale','smart_money','active_trader','bot','retail') DEFAULT NULL,
+  `total_volume` decimal(20,2) DEFAULT NULL,
+  `trade_count` int DEFAULT NULL,
+  `buy_count` int DEFAULT NULL,
+  `sell_count` int DEFAULT NULL,
+  `pools_traded` int DEFAULT NULL,
+  `avg_trade_size` decimal(16,2) DEFAULT NULL,
+  `first_seen` bigint DEFAULT NULL,
+  `last_seen` bigint DEFAULT NULL,
   PRIMARY KEY (`address`),
-  KEY `idx_volume` (`total_volume_usd`)
+  KEY `idx_label` (`label`),
+  KEY `idx_volume` (`total_volume`)
 );
 
 CREATE TABLE IF NOT EXISTS pool_stats_live (
