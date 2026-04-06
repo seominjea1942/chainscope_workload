@@ -23,6 +23,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   --swap-count=50000 \
   run
 
@@ -35,6 +36,9 @@ SELECT COUNT(*) > 0 FROM defi_events;
 SELECT COUNT(*) > 0
 FROM defi_events
 WHERE description IS NOT NULL AND description <> '' AND timestamp IS NOT NULL;
+SELECT COUNT(*) > 0
+FROM defi_events
+WHERE timestamp >= 1000000000000;
 SELECT COUNT(*) = 0
 FROM defi_events
 WHERE pool_address IS NOT NULL AND (dex IS NULL OR dex = '');
@@ -61,3 +65,4 @@ test "${results[5]}" = "1"
 test "${results[6]}" = "1"
 test "${results[7]}" = "1"
 test "${results[8]}" = "1"
+test "${results[9]}" = "1"

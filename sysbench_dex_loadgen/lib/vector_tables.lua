@@ -1,4 +1,5 @@
 local sql_util = require("sql_util")
+local epoch = require("epoch")
 
 local M = {}
 
@@ -55,7 +56,7 @@ local function history_by_pool(price_history)
 
   for _, candles in pairs(grouped) do
     table.sort(candles, function(left, right)
-      return tonumber(left.timestamp) < tonumber(right.timestamp)
+      return (epoch.normalize_epoch_ms(left.timestamp) or 0) < (epoch.normalize_epoch_ms(right.timestamp) or 0)
     end)
   end
 
@@ -170,7 +171,7 @@ function M.build_pattern_shape_embeddings(pools, price_history, cfg)
       price_change_24h = tonumber(pool.price_change_24h) or 0,
       ohlcv_source = "sysbench",
       candle_count = candle_count,
-      updated_at = candles[candle_count] and tonumber(candles[candle_count].timestamp) or 0,
+      updated_at = candles[candle_count] and epoch.normalize_epoch_ms(candles[candle_count].timestamp) or 0,
     }
   end
 
@@ -188,7 +189,7 @@ local function insert_rows(con, table_name, columns, rows, timestamp_columns)
     for _, column in ipairs(columns) do
       local value = row[column]
       if timestamp_columns and timestamp_columns[column] then
-        value = value == nil and nil or os.date("!%Y-%m-%d %H:%M:%S", math.floor(tonumber(value) or 0))
+        value = epoch.epoch_ms_to_datetime(value)
       end
       parts[#parts + 1] = sql_value(value)
     end

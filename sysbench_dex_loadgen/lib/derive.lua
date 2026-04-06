@@ -1,4 +1,5 @@
 local M = {}
+local epoch = require("epoch")
 
 function M.seed_wallet_profiles(con, cfg)
   con:query("DELETE FROM wallet_profiles")
@@ -25,8 +26,8 @@ function M.seed_wallet_profiles(con, cfg)
         END AS label,
         ROUND(SUM(st.usd_value), 2) AS total_volume_usd,
         COUNT(*) AS trade_count,
-        FROM_UNIXTIME(MIN(st.timestamp)) AS first_seen,
-        FROM_UNIXTIME(MAX(st.timestamp)) AS last_seen
+        FROM_UNIXTIME(MIN(st.timestamp) / 1000) AS first_seen,
+        FROM_UNIXTIME(MAX(st.timestamp) / 1000) AS last_seen
       FROM swap_transactions st
       GROUP BY st.trader_wallet
     ) ranked
@@ -61,7 +62,7 @@ function M.seed_pool_stats(con)
       ) AS buy_sell_ratio,
       UTC_TIMESTAMP() AS updated_at
     FROM swap_transactions st
-    WHERE st.timestamp >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 24 HOUR)
+    WHERE st.timestamp >= ]] .. epoch.sql_unix_ms("UTC_TIMESTAMP() - INTERVAL 24 HOUR") .. [[
     GROUP BY st.pool_address
   ]])
 
@@ -115,7 +116,7 @@ function M.seed_events(con, cfg)
           ELSE 'medium'
         END AS severity,
         CONCAT('New pool momentum on ', p.token_base_symbol, '/', p.token_quote_symbol, ' via ', p.dex) AS description,
-        UNIX_TIMESTAMP(p.pool_created_at) AS timestamp,
+        ]] .. epoch.sql_unix_ms("p.pool_created_at") .. [[ AS timestamp,
         p.address AS pool_address,
         p.dex AS dex,
         NULL AS trader_wallet,

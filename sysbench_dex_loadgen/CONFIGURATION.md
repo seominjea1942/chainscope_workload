@@ -14,10 +14,13 @@ Configuration resolves in this order:
 
 | Profile | token_count | pool_count | swap_count | wallet_count | event_count | history_hours | candle_interval_min |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `tiny` | 32 | 48 | 5000 | 500 | 100 | 6 | 5 |
-| `demo` | 128 | 192 | 50000 | 5000 | 1000 | 24 | 5 |
-| `target` | 256 | 384 | 200000 | 20000 | 5000 | 48 | 5 |
-| `large` | 512 | 768 | 500000 | 50000 | 10000 | 72 | 5 |
+| `tiny` | 32 | 48 | 5000 | 500 | 100 | 720 | 5 |
+| `demo` | 128 | 192 | 50000 | 5000 | 1000 | 720 | 5 |
+| `target` | 256 | 384 | 200000 | 20000 | 5000 | 720 | 5 |
+| `large` | 512 | 768 | 500000 | 50000 | 10000 | 720 | 5 |
+
+All built-in profiles now default to a 30-day historical window.
+Use `--history-hours` when you want a shorter local smoke-test run.
 
 ## Common Seed Options
 
@@ -40,6 +43,24 @@ Configuration resolves in this order:
 
 When `--catalog-path` is set, `--token-count` and `--pool-count` are treated as minimum targets.
 Use `portable` when the server cannot create `VECTOR` columns locally. Use `live` when validating against the canonical schema on vector-capable TiDB builds.
+
+## Timestamp Semantics
+
+The workload now treats bigint history fields as Unix epoch milliseconds:
+
+- `price_history.timestamp`
+- `swap_transactions.timestamp`
+- `defi_events.timestamp`
+- `api_cache.expires_at`
+
+Derived SQL `timestamp` columns are still written as SQL timestamps:
+
+- `wallet_profiles.first_seen`
+- `wallet_profiles.last_seen`
+- `pool_snapshots.snapshot_time`
+- `performance_metrics.recorded_at`
+- `event_templates.collected_at`
+- `pattern_shape_embeddings.updated_at`
 
 ## Live Workload Options
 
@@ -64,6 +85,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-db=chainscope_demo \
   --profile=tiny \
   --schema-mode=portable \
+  --history-hours=6 \
   --swap-count=20000 \
   run
 ```
