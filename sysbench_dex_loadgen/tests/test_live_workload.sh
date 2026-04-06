@@ -23,6 +23,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   run >/dev/null
 
 before="$("${MYSQL[@]}" "$DB" -e 'SELECT COUNT(*) FROM swap_transactions')"
@@ -55,6 +56,7 @@ sysbench sysbench_dex_loadgen/run_live.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   --threads=2 \
   --events=32 \
   --time=10 \

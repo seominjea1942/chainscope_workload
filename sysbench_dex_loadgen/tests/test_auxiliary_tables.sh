@@ -79,7 +79,7 @@ local seeded = {
 local snapshots = auxiliary.build_pool_snapshots(seeded.pools, seeded.price_history, {snapshot_interval_min = 15})
 assert(#snapshots == 2)
 assert(snapshots[1].pool_address == "pool_alpha")
-assert(snapshots[1].snapshot_time == 200)
+assert(snapshots[1].snapshot_time == 200000)
 assert(snapshots[1].price_usd == 1.23)
 
 local metrics = auxiliary.build_performance_metrics(seeded)
@@ -127,6 +127,7 @@ if [ -n "$PASS" ]; then
 fi
 
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
+"${MYSQL[@]}" "$DB" < sysbench_dex_loadgen/tests/drop_all.sql
 
 sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-host="$HOST" \
@@ -135,6 +136,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   --schema-mode=portable \
   run >/dev/null
 

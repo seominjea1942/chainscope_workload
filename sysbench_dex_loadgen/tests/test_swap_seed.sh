@@ -23,6 +23,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   --swap-count=20000 \
   run
 
@@ -35,9 +36,13 @@ WHERE p.address IS NULL;
 SELECT COUNT(*) > 0
 FROM swap_transactions
 WHERE signature IS NOT NULL AND dex IS NOT NULL AND base_amount IS NOT NULL AND quote_amount IS NOT NULL;
+SELECT COUNT(*) > 0
+FROM swap_transactions
+WHERE timestamp >= 1000000000000;
 SQL
 ))
 
 test "${results[0]}" = "1"
 test "${results[1]}" = "1"
 test "${results[2]}" = "1"
+test "${results[3]}" = "1"

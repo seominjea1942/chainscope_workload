@@ -1,4 +1,5 @@
 local sql_util = require("sql_util")
+local epoch = require("epoch")
 
 local M = {}
 
@@ -6,26 +7,15 @@ local sql_quote = sql_util.quote
 local sql_value = sql_util.value
 
 local function normalize_epoch(value)
-  if value == nil then
-    return nil
-  end
-  if type(value) == "number" then
-    return math.floor(value)
-  end
-  local text = tostring(value)
-  local parsed = text:match("^(%d+)$")
-  if parsed then
-    return tonumber(parsed)
-  end
-  return nil
+  return epoch.normalize_epoch_ms(value)
 end
 
 local function epoch_to_datetime(value)
-  local epoch = normalize_epoch(value)
-  if epoch == nil then
+  local timestamp = epoch.epoch_ms_to_datetime(value)
+  if timestamp == nil then
     return value
   end
-  return os.date("!%Y-%m-%d %H:%M:%S", epoch)
+  return timestamp
 end
 
 local encode_list
@@ -227,7 +217,7 @@ function M.build_api_cache(ctx)
     max_epoch_from_rows(price_history, "timestamp"),
     max_epoch_from_rows(swaps, "timestamp")
   )
-  local ttl = tonumber(ctx.cache_ttl_seconds) or 86400
+  local ttl_ms = (tonumber(ctx.cache_ttl_seconds) or 86400) * 1000
 
   local token_symbols = {}
   for _, token in ipairs(tokens) do
@@ -240,17 +230,17 @@ function M.build_api_cache(ctx)
     {
       cache_key = "seed:tokens",
       value = string.format('{"count":%d,"symbols":%s}', #tokens, encode_list(token_symbols)),
-      expires_at = latest_at + ttl,
+      expires_at = latest_at + ttl_ms,
     },
     {
       cache_key = "seed:pools",
       value = string.format('{"count":%d,"dexes":%s}', #pools, encode_list(dex_names)),
-      expires_at = latest_at + ttl,
+      expires_at = latest_at + ttl_ms,
     },
     {
       cache_key = "seed:history",
       value = string.format('{"price_history":%d,"swaps":%d}', #price_history, #swaps),
-      expires_at = latest_at + ttl,
+      expires_at = latest_at + ttl_ms,
     },
   }
 
