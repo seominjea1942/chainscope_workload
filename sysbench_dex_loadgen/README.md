@@ -48,6 +48,71 @@ Drive live append traffic against the same dataset:
 The `live` wrapper injects a large `--events` value when you do not provide one so `--time`-based runs work reliably with `sysbench 1.0.20` custom Lua scripts.
 Use `--schema-mode=live` on vector-capable TiDB builds, `--schema-mode=portable` on local servers without vector support, or keep the default `auto` detection.
 
+## Validation Profile and Phased Prepare
+
+The `validation` profile is the first scalable validation profile. It is meant
+for quick rehearsals of the new shared-database prepare flow before you scale to
+larger datasets.
+
+Typical validation profile shape:
+
+- 5,000 tokens
+- 8,000 pools
+- 250,000 historical swaps
+- 7-day history window with 30-minute candles
+
+The phased prepare flow is:
+
+1. `phase=bootstrap`
+2. `phase=shard-prepare`
+3. `phase=materialize`
+
+Example bootstrap:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=bootstrap \
+  --schema-mode=portable \
+  --token-count=5000 \
+  --pool-count=8000 \
+  run
+```
+
+Example shard writer:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=shard-prepare \
+  --run-id=validation-demo \
+  --shard-count=2 \
+  --shard-id=1 \
+  run
+```
+
+Example final materialization:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=materialize \
+  --run-id=validation-demo \
+  run
+```
+
 ## External Catalog Workflow
 
 Seed from a distilled snapshot built by `snapshot_builder/`:

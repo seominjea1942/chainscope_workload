@@ -192,6 +192,7 @@ These options come from `sysbench_dex_loadgen/lib/config.lua`.
 
 | Flag | What it does | Example |
 |---|---|---|
+| `--phase` | Select which prepare phase to run: `bootstrap`, `shard-prepare`, or `materialize` | `--phase=bootstrap` |
 | `--profile` | Pick a built-in scale preset such as `tiny`, `demo`, `target`, or `large` | `--profile=tiny` |
 | `--token-count` | Set the token target for synthetic seeding | `--token-count=64` |
 | `--pool-count` | Set the pool target for synthetic seeding | `--pool-count=96` |
@@ -205,8 +206,13 @@ These options come from `sysbench_dex_loadgen/lib/config.lua`.
 | `--schema-only` | Create tables but skip all data generation | `--schema-only=on` |
 | `--schema-mode` | Choose DDL mode: `auto`, `live`, or `portable` | `--schema-mode=portable` |
 | `--catalog-path` | Load `manifest.json`, `catalog_tokens.json`, and `catalog_pools.json` from a distilled snapshot | `--catalog-path=snapshot_builder/output/distilled` |
+| `--run-id` | Name one multi-phase prepare run so shard writers and materialization refer to the same run | `--run-id=validation-demo` |
+| `--shard-count` | Set the total shard count for distributed prepare | `--shard-count=2` |
+| `--shard-id` | Set the current shard id for a shard writer | `--shard-id=0` |
 | `--insert-batch-size` | Set the seed insert batch size | `--insert-batch-size=500` |
 | `--live-batch-size` | Set the write batch size used later by live mode | `--live-batch-size=100` |
+| `--hot-pool-count` | Reserve the hottest pools for dense demo-oriented coverage | `--hot-pool-count=200` |
+| `--warm-pool-count` | Reserve the next tier of pools for medium coverage | `--warm-pool-count=1200` |
 | `--hot-pool-ratio` | Control what fraction of pools behave like hot markets | `--hot-pool-ratio=0.18` |
 | `--top-pool-volume-share` | Control how much volume the hottest pools absorb | `--top-pool-volume-share=0.62` |
 | `--new-pool-ratio` | Control how many pools look newly created | `--new-pool-ratio=0.05` |
@@ -219,6 +225,7 @@ These options come from `sysbench_dex_loadgen/lib/config.lua`.
 
 | Profile | Token count | Pool count | Swap count | Wallet count | Event count | History hours |
 |---|---:|---:|---:|---:|---:|---:|
+| `validation` | 5000 | 8000 | 250000 | 25000 | 4000 | 168 |
 | `tiny` | 32 | 48 | 5000 | 500 | 100 | 720 |
 | `demo` | 128 | 192 | 50000 | 5000 | 1000 | 720 |
 | `target` | 256 | 384 | 200000 | 20000 | 5000 | 720 |
@@ -267,6 +274,52 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --schema-mode=portable \
   --token-count=64 \
   --pool-count=96 \
+  run
+```
+
+Validation bootstrap for the scalable flow:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=bootstrap \
+  --schema-mode=portable \
+  --token-count=5000 \
+  --pool-count=8000 \
+  run
+```
+
+Shard writer for a shared target database:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=shard-prepare \
+  --run-id=validation-demo \
+  --shard-count=2 \
+  --shard-id=0 \
+  run
+```
+
+Final materialization:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=materialize \
+  --run-id=validation-demo \
   run
 ```
 

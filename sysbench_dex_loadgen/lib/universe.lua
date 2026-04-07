@@ -430,8 +430,29 @@ end
 local function assign_pool_metadata(pools, cfg)
   local tier_counts = {hot = 0, warm = 0, cold = 0}
   local shard_count = math.max(1, tonumber(cfg.shard_count) or 1)
+  local ranked = {}
 
   for index, pool in ipairs(pools) do
+    ranked[index] = pool
+  end
+
+  table.sort(ranked, function(left, right)
+    local left_volume = tonumber(left.volume_24h) or 0
+    local right_volume = tonumber(right.volume_24h) or 0
+    if left_volume ~= right_volume then
+      return left_volume > right_volume
+    end
+
+    local left_liquidity = tonumber(left.liquidity_usd) or 0
+    local right_liquidity = tonumber(right.liquidity_usd) or 0
+    if left_liquidity ~= right_liquidity then
+      return left_liquidity > right_liquidity
+    end
+
+    return tostring(left.address or "") < tostring(right.address or "")
+  end)
+
+  for index, pool in ipairs(ranked) do
     local tier = assign_pool_tier(index, #pools, cfg)
     pool.generation_tier = tier
     pool.home_shard = stable_hash(pool.address) % shard_count

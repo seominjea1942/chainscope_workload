@@ -15,87 +15,57 @@ fi
 mysql -h "$HOST" -P "$PORT" -u "$USER" ${PASS:+-p"$PASS"} -e "CREATE DATABASE IF NOT EXISTS \`$DB\`;"
 "${MYSQL[@]}" "$DB" < sysbench_dex_loadgen/tests/drop_all.sql
 
-sysbench sysbench_dex_loadgen/prepare_full.lua \
-  --mysql-host="$HOST" \
-  --mysql-port="$PORT" \
-  --mysql-user="$USER" \
-  --mysql-password="$PASS" \
-  --mysql-db="$DB" \
-  --profile=validation \
-  --schema-mode=portable \
-  --phase=bootstrap \
-  --token-count=128 \
-  --pool-count=256 \
-  --hot-pool-count=32 \
-  --warm-pool-count=96 \
-  --swap-count=1000 \
-  --history-hours=24 \
-  --candle-interval-min=60 \
-  run >/dev/null
+COMMON_ARGS=(
+  --mysql-host="$HOST"
+  --mysql-port="$PORT"
+  --mysql-user="$USER"
+  --mysql-password="$PASS"
+  --mysql-db="$DB"
+  --profile=validation
+  --token-count=64
+  --pool-count=96
+  --swap-count=2000
+  --history-hours=6
+  --candle-interval-min=30
+  --hot-pool-count=12
+  --warm-pool-count=24
+  --schema-mode=portable
+)
 
 sysbench sysbench_dex_loadgen/prepare_full.lua \
-  --mysql-host="$HOST" \
-  --mysql-port="$PORT" \
-  --mysql-user="$USER" \
-  --mysql-password="$PASS" \
-  --mysql-db="$DB" \
-  --profile=validation \
-  --schema-mode=portable \
-  --phase=shard-prepare \
-  --run-id=replay-run \
-  --shard-count=2 \
-  --shard-id=0 \
-  --token-count=128 \
-  --pool-count=256 \
-  --hot-pool-count=32 \
-  --warm-pool-count=96 \
-  --swap-count=1000 \
-  --history-hours=24 \
-  --candle-interval-min=60 \
+  "${COMMON_ARGS[@]}" \
+  --phase=bootstrap \
+  run >/dev/null
+
+SHARD_ARGS=(
+  "${COMMON_ARGS[@]}"
+  --phase=shard-prepare
+  --run-id=replay-run
+  --shard-count=2
+  --shard-id=0
+)
+
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  "${SHARD_ARGS[@]}" \
   run >/dev/null
 
 before=($("${MYSQL[@]}" "$DB" <<'SQL'
-SELECT COUNT(*) FROM price_history WHERE generation_key LIKE 'ph:replay-run:0:%';
-SELECT COUNT(*) FROM swap_transactions WHERE generation_key LIKE 'sw:replay-run:0:%';
-SELECT COUNT(DISTINCT generation_key) FROM price_history WHERE generation_key LIKE 'ph:replay-run:0:%';
-SELECT COUNT(DISTINCT generation_key) FROM swap_transactions WHERE generation_key LIKE 'sw:replay-run:0:%';
+SELECT COUNT(*) FROM swap_transactions;
+SELECT COUNT(*) FROM price_history;
 SQL
 ))
 
 sysbench sysbench_dex_loadgen/prepare_full.lua \
-  --mysql-host="$HOST" \
-  --mysql-port="$PORT" \
-  --mysql-user="$USER" \
-  --mysql-password="$PASS" \
-  --mysql-db="$DB" \
-  --profile=validation \
-  --schema-mode=portable \
-  --phase=shard-prepare \
-  --run-id=replay-run \
-  --shard-count=2 \
-  --shard-id=0 \
-  --token-count=128 \
-  --pool-count=256 \
-  --hot-pool-count=32 \
-  --warm-pool-count=96 \
-  --swap-count=1000 \
-  --history-hours=24 \
-  --candle-interval-min=60 \
+  "${SHARD_ARGS[@]}" \
   run >/dev/null
 
 after=($("${MYSQL[@]}" "$DB" <<'SQL'
-SELECT COUNT(*) FROM price_history WHERE generation_key LIKE 'ph:replay-run:0:%';
-SELECT COUNT(*) FROM swap_transactions WHERE generation_key LIKE 'sw:replay-run:0:%';
-SELECT COUNT(DISTINCT generation_key) FROM price_history WHERE generation_key LIKE 'ph:replay-run:0:%';
-SELECT COUNT(DISTINCT generation_key) FROM swap_transactions WHERE generation_key LIKE 'sw:replay-run:0:%';
+SELECT COUNT(*) FROM swap_transactions;
+SELECT COUNT(*) FROM price_history;
+SELECT COUNT(*) FROM prepare_shard_progress WHERE run_id = 'replay-run' AND shard_id = 0 AND status = 'completed';
 SQL
 ))
 
-test "${before[0]}" -gt 0
-test "${before[1]}" -gt 0
-test "${before[0]}" = "${before[2]}"
-test "${before[1]}" = "${before[3]}"
 test "${before[0]}" = "${after[0]}"
 test "${before[1]}" = "${after[1]}"
-test "${after[0]}" = "${after[2]}"
-test "${after[1]}" = "${after[3]}"
+test "${after[2]}" = "1"

@@ -1,6 +1,17 @@
 local M = {}
 local epoch = require("epoch")
 
+local function hot_event_limit(cfg)
+  local event_count = math.max(0, tonumber((cfg or {}).event_count) or 0)
+  local hot_pool_count = math.max(0, tonumber((cfg or {}).hot_pool_count) or 0)
+  return math.min(event_count, hot_pool_count)
+end
+
+local function remaining_event_limit(cfg, used)
+  local event_count = math.max(0, tonumber((cfg or {}).event_count) or 0)
+  return math.max(0, event_count - math.max(0, used or 0))
+end
+
 function M.seed_wallet_profiles(con, cfg)
   con:query("DELETE FROM wallet_profiles")
 
@@ -71,7 +82,10 @@ function M.seed_pool_stats(con)
       ) AS buy_sell_ratio,
       UTC_TIMESTAMP() AS updated_at
     FROM swap_transactions st
-    WHERE st.timestamp >= ]] .. epoch.sql_unix_ms("UTC_TIMESTAMP() - INTERVAL 24 HOUR") .. [[
+    WHERE st.timestamp >= COALESCE(
+      (SELECT MAX(timestamp) FROM swap_transactions),
+      0
+    ) - 86400000
     GROUP BY st.pool_address
   ]])
 
@@ -81,61 +95,98 @@ end
 function M.seed_events(con, cfg)
   con:query("DELETE FROM defi_events")
 
-  con:query(string.format([[
-    INSERT INTO defi_events
-      (event_type, severity, description, timestamp, pool_address, dex, trader_wallet, usd_value, created_at)
-    SELECT
-      ranked.event_type,
-      ranked.severity,
-      ranked.description,
-      ranked.timestamp,
-      ranked.pool_address,
-      ranked.dex,
-      ranked.trader_wallet,
-      ranked.usd_value,
-      UTC_TIMESTAMP() AS created_at
-    FROM (
+  local hotspot_limit = hot_event_limit(cfg)
+  if hotspot_limit > 0 then
+    con:query(string.format([[
+      INSERT INTO defi_events
+        (event_type, severity, description, timestamp, pool_address, dex, trader_wallet, usd_value, created_at)
       SELECT
+        'swap' AS event_type,
         CASE
-          WHEN wp.label = 'smart_money' THEN 'smart_money'
-          WHEN st.usd_value >= 20000 THEN 'whale'
-          ELSE 'large_trade'
-        END AS event_type,
-        CASE
-          WHEN st.usd_value >= 25000 THEN 'critical'
-          WHEN st.usd_value >= 10000 THEN 'high'
+          WHEN ABS(COALESCE(ranked.price_change_24h, 0)) >= 25 THEN 'high'
           ELSE 'medium'
         END AS severity,
-        CONCAT('Large ', st.side, ' on ', st.pool_address, ' by ', st.trader_wallet) AS description,
-        st.timestamp AS timestamp,
-        st.pool_address AS pool_address,
-        st.dex AS dex,
-        st.trader_wallet AS trader_wallet,
-        st.usd_value AS usd_value
-      FROM swap_transactions st
-      LEFT JOIN wallet_profiles wp ON wp.address = st.trader_wallet
-      WHERE st.usd_value >= 5000
-
-      UNION ALL
-
-      SELECT
-        'new_pool' AS event_type,
-        CASE
-          WHEN ABS(COALESCE(p.price_change_24h, 0)) >= 25 THEN 'high'
-          ELSE 'medium'
-        END AS severity,
-        CONCAT('New pool momentum on ', p.token_base_symbol, '/', p.token_quote_symbol, ' via ', p.dex) AS description,
-        ]] .. epoch.sql_unix_ms("p.pool_created_at") .. [[ AS timestamp,
-        p.address AS pool_address,
-        p.dex AS dex,
+        CONCAT('Hot pool momentum on ', ranked.token_base_symbol, '/', ranked.token_quote_symbol, ' via ', ranked.dex) AS description,
+        ]] .. epoch.sql_unix_ms("COALESCE(ranked.last_updated, UTC_TIMESTAMP())") .. [[ AS timestamp,
+        ranked.address AS pool_address,
+        ranked.dex AS dex,
         NULL AS trader_wallet,
-        p.liquidity_usd AS usd_value
-      FROM pools p
-      WHERE p.pool_created_at >= UTC_TIMESTAMP() - INTERVAL 72 HOUR
-    ) ranked
-    ORDER BY ranked.usd_value DESC, ranked.timestamp DESC
-    LIMIT %d
-  ]], cfg.event_count))
+        ranked.volume_24h AS usd_value,
+        UTC_TIMESTAMP() AS created_at
+      FROM (
+        SELECT
+          p.address,
+          p.dex,
+          p.token_base_symbol,
+          p.token_quote_symbol,
+          p.volume_24h,
+          p.price_change_24h,
+          p.last_updated
+        FROM pools p
+        ORDER BY p.volume_24h DESC, p.liquidity_usd DESC, p.address
+        LIMIT %d
+      ) ranked
+    ]], hotspot_limit))
+  end
+
+  local ranked_limit = remaining_event_limit(cfg, hotspot_limit)
+  if ranked_limit > 0 then
+    con:query(string.format([[
+      INSERT INTO defi_events
+        (event_type, severity, description, timestamp, pool_address, dex, trader_wallet, usd_value, created_at)
+      SELECT
+        ranked.event_type,
+        ranked.severity,
+        ranked.description,
+        ranked.timestamp,
+        ranked.pool_address,
+        ranked.dex,
+        ranked.trader_wallet,
+        ranked.usd_value,
+        UTC_TIMESTAMP() AS created_at
+      FROM (
+        SELECT
+          CASE
+            WHEN wp.label = 'smart_money' THEN 'smart_money'
+            WHEN st.usd_value >= 20000 THEN 'whale'
+            ELSE 'large_trade'
+          END AS event_type,
+          CASE
+            WHEN st.usd_value >= 25000 THEN 'critical'
+            WHEN st.usd_value >= 10000 THEN 'high'
+            ELSE 'medium'
+          END AS severity,
+          CONCAT('Large ', st.side, ' on ', st.pool_address, ' by ', st.trader_wallet) AS description,
+          st.timestamp AS timestamp,
+          st.pool_address AS pool_address,
+          st.dex AS dex,
+          st.trader_wallet AS trader_wallet,
+          st.usd_value AS usd_value
+        FROM swap_transactions st
+        LEFT JOIN wallet_profiles wp ON wp.address = st.trader_wallet
+        WHERE st.usd_value >= 5000
+
+        UNION ALL
+
+        SELECT
+          'new_pool' AS event_type,
+          CASE
+            WHEN ABS(COALESCE(p.price_change_24h, 0)) >= 25 THEN 'high'
+            ELSE 'medium'
+          END AS severity,
+          CONCAT('New pool momentum on ', p.token_base_symbol, '/', p.token_quote_symbol, ' via ', p.dex) AS description,
+          ]] .. epoch.sql_unix_ms("p.pool_created_at") .. [[ AS timestamp,
+          p.address AS pool_address,
+          p.dex AS dex,
+          NULL AS trader_wallet,
+          p.liquidity_usd AS usd_value
+        FROM pools p
+        WHERE p.pool_created_at >= UTC_TIMESTAMP() - INTERVAL 72 HOUR
+      ) ranked
+      ORDER BY ranked.usd_value DESC, ranked.timestamp DESC
+      LIMIT %d
+    ]], ranked_limit))
+  end
 
   return con:query_row("SELECT COUNT(*) FROM defi_events")
 end

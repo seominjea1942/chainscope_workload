@@ -13,6 +13,7 @@ local catalog = require("catalog")
 local db_snapshot = require("db_snapshot")
 local derive = require("derive")
 local history = require("history")
+local materialize = require("materialize")
 local prepare_state = require("prepare_state")
 local schema = require("schema")
 local auxiliary = require("auxiliary")
@@ -112,6 +113,34 @@ local function run_shard_prepare(con, cfg)
   ))
 end
 
+local function run_materialize_phase(con, cfg)
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM pools")) or 0) > 0, "pools table is empty; run bootstrap first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run bootstrap first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM price_history")) or 0) > 0, "price_history table is empty; run shard-prepare first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM swap_transactions")) or 0) > 0, "swap_transactions table is empty; run shard-prepare first")
+
+  prepare_state.ensure_run(con, cfg, {
+    phase = cfg.phase,
+    run_id = cfg.run_id,
+    shard_count = cfg.shard_count,
+    token_count = cfg.token_count,
+    pool_count = cfg.pool_count,
+    hot_pool_count = cfg.hot_pool_count,
+    warm_pool_count = cfg.warm_pool_count,
+  })
+
+  local counts = materialize.run(con, cfg)
+  print(string.format(
+    "Materialize complete: run_id=%s wallet_profiles=%d pool_stats_live=%d defi_events=%d pattern_shape_embeddings=%d pool_snapshots=%d",
+    cfg.run_id ~= "" and cfg.run_id or string.format("%s-materialize", cfg.profile),
+    counts.wallet_profiles or 0,
+    counts.pool_stats_live or 0,
+    counts.defi_events or 0,
+    counts.pattern_shape_embeddings or 0,
+    counts.pool_snapshots or 0
+  ))
+end
+
 local function cmd_run()
   local cfg = config.resolve()
   config.validate(cfg)
@@ -130,6 +159,11 @@ local function cmd_run()
 
   if cfg.phase == "shard-prepare" then
     run_shard_prepare(con, cfg)
+    return
+  end
+
+  if cfg.phase == "materialize" then
+    run_materialize_phase(con, cfg)
     return
   end
 

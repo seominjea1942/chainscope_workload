@@ -51,6 +51,36 @@ Use `--history-hours` when you want a shorter local smoke-test run.
 When `--catalog-path` is set, `--token-count` and `--pool-count` are treated as minimum targets.
 Use `portable` when the server cannot create `VECTOR` columns locally. Use `live` when validating against the canonical schema on vector-capable TiDB builds.
 
+## Phased Shared-Database Prepare
+
+The scalable dataset flow uses three explicit phases:
+
+1. `phase=bootstrap`
+2. `phase=shard-prepare`
+3. `phase=materialize`
+
+Use `phase=bootstrap` to create schema and shared static tables. Use
+`phase=shard-prepare` on multiple machines, each with its own `--shard-id`, to
+write dynamic shard-owned facts into the same target database. Use
+`phase=materialize` once after shard writers complete to refresh global derived
+tables.
+
+Example shard writer command:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=shard-prepare \
+  --run-id=validation-demo \
+  --shard-count=2 \
+  --shard-id=0 \
+  run
+```
+
 ## Timestamp Semantics
 
 The workload now treats bigint history fields as Unix epoch milliseconds:
