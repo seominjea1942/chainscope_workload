@@ -1,4 +1,5 @@
 local profiles = require("profiles")
+local external_catalog = require("external_catalog")
 
 local M = {}
 
@@ -98,6 +99,9 @@ local option_definitions = {
   ["dry-run"] = {"Print resolved config only", false},
   ["schema-only"] = {"Create schema only and skip seeding", false},
   ["schema-mode"] = {"Schema mode: auto|live|portable", "auto"},
+  ["token-embedding-mode"] = {"Token embedding mode: synthetic|provider|off", "synthetic"},
+  ["embedding-model"] = {"Provider embedding model", "text-embedding-3-small"},
+  ["embedding-batch-size"] = {"Provider embedding batch size", 64},
   ["catalog-path"] = {"External distilled catalog directory", ""},
   ["run-id"] = {"Prepare run identifier", ""},
   ["shard-count"] = {"Total shard count", 1},
@@ -129,6 +133,7 @@ local positive_only_options = {
   ["history-hours"] = true,
   ["candle-interval-min"] = true,
   ["shard-count"] = true,
+  ["embedding-batch-size"] = true,
   ["insert-batch-size"] = true,
   ["live-batch-size"] = true,
   ["hot-pool-count"] = true,
@@ -186,25 +191,21 @@ local function parse_boolean(value)
   return nil
 end
 
-local function value_matches_default(value, default_value)
-  if value == nil then
+local function has_cli_override(name)
+  if not sysbench or not sysbench.cmdline or type(sysbench.cmdline.argv) ~= "table" then
     return false
   end
 
-  if type(default_value) == "boolean" then
-    return parse_boolean(value) == default_value
+  local prefix = "--" .. tostring(name) .. "="
+  local flag = "--" .. tostring(name)
+  for _, arg in ipairs(sysbench.cmdline.argv) do
+    local text = tostring(arg)
+    if text == flag or text:sub(1, #prefix) == prefix then
+      return true
+    end
   end
 
-  if type(default_value) == "number" then
-    return tonumber(value) == default_value
-  end
-
-  return tostring(value) == tostring(default_value)
-end
-
-local function has_cli_override(name)
-  local definition = option_definitions[name]
-  return definition ~= nil and not value_matches_default(read_option(name), definition[2])
+  return false
 end
 
 function M.prepare_options()
@@ -242,6 +243,7 @@ function M.resolve()
     ["shard-count"] = "shard_count",
     ["shard-id"] = "shard_id",
     ["seed"] = "seed",
+    ["embedding-batch-size"] = "embedding_batch_size",
     ["insert-batch-size"] = "insert_batch_size",
     ["live-batch-size"] = "live_batch_size",
     ["hot-pool-count"] = "hot_pool_count",
@@ -267,6 +269,56 @@ function M.resolve()
   local hot_pool_count_explicit = has_cli_override("hot-pool-count")
   local warm_pool_count_explicit = has_cli_override("warm-pool-count")
 
+  if has_cli_override("dry-run") then
+    local dry_run = parse_boolean(read_option("dry-run"))
+    cfg.dry_run = dry_run
+  end
+
+  if has_cli_override("schema-only") then
+    local schema_only = parse_boolean(read_option("schema-only"))
+    cfg.schema_only = schema_only
+  end
+
+  if has_cli_override("schema-mode") then
+    cfg.schema_mode = tostring(read_option("schema-mode"))
+  end
+
+  if has_cli_override("phase") then
+    cfg.phase = tostring(read_option("phase"))
+  end
+  cfg.phase_explicit = has_cli_override("phase")
+
+  if has_cli_override("token-embedding-mode") then
+    cfg.token_embedding_mode = tostring(read_option("token-embedding-mode"))
+  end
+
+  if has_cli_override("embedding-model") then
+    cfg.embedding_model = tostring(read_option("embedding-model"))
+  end
+
+  if has_cli_override("catalog-path") then
+    cfg.catalog_path = tostring(read_option("catalog-path"))
+  end
+
+  if has_cli_override("run-id") then
+    cfg.run_id = tostring(read_option("run-id"))
+  end
+
+  if cfg.catalog_path and cfg.catalog_path ~= "" then
+    local manifest = external_catalog.read_manifest(cfg.catalog_path)
+    if not has_cli_override("token-count") then
+      cfg.token_count = tonumber(manifest.counts.tokens) or cfg.token_count
+    end
+    if not has_cli_override("pool-count") then
+      cfg.pool_count = tonumber(manifest.counts.pools) or cfg.pool_count
+    end
+  end
+
+  if has_cli_override("emit-universe-manifest") then
+    local emit_universe_manifest = parse_boolean(read_option("emit-universe-manifest"))
+    cfg.emit_universe_manifest = emit_universe_manifest
+  end
+
   if not hot_pool_count_explicit then
     cfg.hot_pool_count = math.max(1, math.floor((cfg.pool_count * 0.025) + 0.5))
   end
@@ -288,38 +340,6 @@ function M.resolve()
     if overflow > 0 and not hot_pool_count_explicit then
       cfg.hot_pool_count = math.max(0, cfg.hot_pool_count - overflow)
     end
-  end
-
-  if has_cli_override("dry-run") then
-    local dry_run = parse_boolean(read_option("dry-run"))
-    cfg.dry_run = dry_run
-  end
-
-  if has_cli_override("schema-only") then
-    local schema_only = parse_boolean(read_option("schema-only"))
-    cfg.schema_only = schema_only
-  end
-
-  if has_cli_override("schema-mode") then
-    cfg.schema_mode = tostring(read_option("schema-mode"))
-  end
-
-  if has_cli_override("phase") then
-    cfg.phase = tostring(read_option("phase"))
-  end
-  cfg.phase_explicit = has_cli_override("phase")
-
-  if has_cli_override("catalog-path") then
-    cfg.catalog_path = tostring(read_option("catalog-path"))
-  end
-
-  if has_cli_override("run-id") then
-    cfg.run_id = tostring(read_option("run-id"))
-  end
-
-  if has_cli_override("emit-universe-manifest") then
-    local emit_universe_manifest = parse_boolean(read_option("emit-universe-manifest"))
-    cfg.emit_universe_manifest = emit_universe_manifest
   end
 
   if has_cli_override("read-trending-mode") then
@@ -361,6 +381,17 @@ function M.validate(cfg)
     assert(cfg.run_id and cfg.run_id ~= "", string.format("run-id is required for phase=%s", cfg.phase))
   end
 
+  local allowed_token_embedding_modes = {
+    synthetic = true,
+    provider = true,
+    off = true,
+  }
+  assert(
+    allowed_token_embedding_modes[cfg.token_embedding_mode],
+    "token-embedding-mode must be synthetic, provider, or off"
+  )
+  assert(cfg.embedding_batch_size > 0, "embedding-batch-size must be > 0")
+
   assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")
 
   local allowed_trending_modes = {
@@ -383,6 +414,7 @@ function M.print_summary(cfg)
   print(string.format("  warm_pool_count: %d", cfg.warm_pool_count))
   print(string.format("  schema_only: %s", tostring(cfg.schema_only)))
   print(string.format("  schema_mode: %s", cfg.schema_mode))
+  print(string.format("  token_embedding_mode: %s", cfg.token_embedding_mode))
   print(string.format("  history_hours: %d", cfg.history_hours))
   print(string.format("  candle_interval_min: %d", cfg.candle_interval_min))
   if cfg.catalog_path and cfg.catalog_path ~= "" then

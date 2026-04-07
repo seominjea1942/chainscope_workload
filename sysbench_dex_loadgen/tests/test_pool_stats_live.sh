@@ -23,12 +23,17 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
-  --history-hours=48 \
-  --swap-count=5000 \
+  --history-hours=72 \
+  --pool-count=96 \
+  --swap-count=600 \
+  --seed=1 \
   run
 
 results=($("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT COUNT(*) > 0 FROM pool_stats_live WHERE txn_count_24h > 0;
+SELECT COUNT(*) = (SELECT COUNT(*) FROM pools) FROM pool_stats_live;
+SELECT COUNT(*) > 0 FROM pool_stats_live WHERE txn_count_24h = 0;
+SELECT COUNT(*) = 0 FROM pool_stats_live WHERE txn_count_24h < 0;
 SELECT COUNT(*) = 0 FROM pool_stats_live WHERE buy_sell_ratio < 0;
 SELECT COUNT(*) = 0
 FROM pool_stats_live psl
@@ -44,3 +49,6 @@ test "${results[1]}" = "1"
 test "${results[2]}" = "1"
 test "${results[3]}" = "1"
 test "${results[4]}" = "1"
+test "${results[5]}" = "1"
+test "${results[6]}" = "1"
+test "${results[7]}" = "1"

@@ -1,10 +1,50 @@
 local sql_util = require("sql_util")
+local json = require("json")
 local epoch = require("epoch")
 
 local M = {}
 
 local sql_quote = sql_util.quote
 local sql_value = sql_util.value
+
+local function read_file(path)
+  local handle, err = io.open(path, "r")
+  if not handle then
+    error(err)
+  end
+  local contents = handle:read("*a")
+  handle:close()
+  return contents
+end
+
+local function write_file(path, contents)
+  local handle, err = io.open(path, "w")
+  if not handle then
+    error(err)
+  end
+  handle:write(contents)
+  handle:close()
+end
+
+local function shell_quote(value)
+  return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+end
+
+local function json_string(value)
+  if value == nil then
+    return "null"
+  end
+
+  value = tostring(value)
+  value = value:gsub("\\", "\\\\")
+  value = value:gsub("\"", "\\\"")
+  value = value:gsub("\b", "\\b")
+  value = value:gsub("\f", "\\f")
+  value = value:gsub("\n", "\\n")
+  value = value:gsub("\r", "\\r")
+  value = value:gsub("\t", "\\t")
+  return "\"" .. value .. "\""
+end
 
 local function stable_hash(text)
   local hash = 146959810
@@ -113,6 +153,70 @@ function M.build_token_embeddings(tokens, cfg)
   return rows
 end
 
+local function encode_tokens(tokens)
+  local parts = {}
+  for _, token in ipairs(sorted_copy(tokens, "address")) do
+    parts[#parts + 1] = string.format(
+      "{\"address\":%s,\"name\":%s,\"symbol\":%s}",
+      json_string(token.address),
+      json_string(token.name),
+      json_string(token.symbol)
+    )
+  end
+  return "[" .. table.concat(parts, ",") .. "]"
+end
+
+local function provider_helper_path(cfg)
+  local root = assert((cfg or {}).root, "vector_tables provider mode requires ctx.root")
+  return root .. "tools/generate_token_embeddings.py"
+end
+
+local function build_provider_token_embeddings(tokens, cfg)
+  local input_path = os.tmpname()
+  local output_path = os.tmpname()
+  local helper = provider_helper_path(cfg)
+  local dim = tonumber((cfg or {}).token_embedding_dim) or 1536
+  local batch_size = tonumber((cfg or {}).embedding_batch_size) or 64
+  local model = tostring((cfg or {}).embedding_model or "text-embedding-3-small")
+
+  write_file(input_path, encode_tokens(tokens))
+
+  local command = table.concat({
+    "python3",
+    shell_quote(helper),
+    "--mode=provider",
+    "--dim=" .. dim,
+    "--batch-size=" .. batch_size,
+    "--model=" .. shell_quote(model),
+    "--input-file=" .. shell_quote(input_path),
+    ">",
+    shell_quote(output_path),
+  }, " ")
+
+  local ok = os.execute(command)
+  if ok ~= true and ok ~= 0 then
+    os.remove(input_path)
+    os.remove(output_path)
+    error("provider token embedding helper failed")
+  end
+
+  local decoded = json.decode(read_file(output_path))
+  os.remove(input_path)
+  os.remove(output_path)
+  return decoded
+end
+
+local function resolve_token_embeddings(tokens, cfg)
+  local mode = tostring((cfg or {}).token_embedding_mode or "synthetic")
+  if mode == "off" then
+    return {}
+  end
+  if mode == "provider" then
+    return build_provider_token_embeddings(tokens, cfg)
+  end
+  return M.build_token_embeddings(tokens, cfg)
+end
+
 function M.build_pattern_embeddings(pools, cfg)
   local dim = tonumber((cfg or {}).pattern_embedding_dim) or 32
   local rows = {}
@@ -213,7 +317,7 @@ function M.seed_static(con, ctx)
   local tokens = ctx.tokens or {}
   local pools = ctx.pools or {}
 
-  local token_embeddings = M.build_token_embeddings(tokens, ctx)
+  local token_embeddings = resolve_token_embeddings(tokens, ctx)
   local pattern_embeddings = M.build_pattern_embeddings(pools, ctx)
 
   con:query("DELETE FROM pattern_embeddings")

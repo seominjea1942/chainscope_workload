@@ -100,6 +100,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --profile=tiny \
   --history-hours=6 \
   --schema-mode=portable \
+  --token-embedding-mode=synthetic \
   run >/dev/null
 
 results=($("${MYSQL[@]}" "$DB" <<'SQL'

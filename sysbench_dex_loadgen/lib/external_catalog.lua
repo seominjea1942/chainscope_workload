@@ -17,6 +17,28 @@ local function decode_file(path)
   return json.decode(read_file(path))
 end
 
+local function sanitize_string(value)
+  value = value:gsub("\237[\160-\191][\128-\191]", "")
+  value = value:gsub("%z", "")
+  return value
+end
+
+local function sanitize_value(value)
+  if type(value) == "string" then
+    return sanitize_string(value)
+  end
+
+  if type(value) ~= "table" then
+    return value
+  end
+
+  for key, child in pairs(value) do
+    value[key] = sanitize_value(child)
+  end
+
+  return value
+end
+
 local function ensure_table(value, label)
   if type(value) ~= "table" then
     error(label .. " must be a JSON object or array")
@@ -99,12 +121,16 @@ local function validate_pools(pools, token_by_address)
   end
 end
 
-function M.load(path)
-  local manifest = decode_file(path .. "/manifest.json")
-  local tokens = decode_file(path .. "/catalog_tokens.json")
-  local pools = decode_file(path .. "/catalog_pools.json")
-
+function M.read_manifest(path)
+  local manifest = sanitize_value(decode_file(path .. "/manifest.json"))
   validate_manifest(manifest)
+  return manifest
+end
+
+function M.load(path)
+  local manifest = M.read_manifest(path)
+  local tokens = sanitize_value(decode_file(path .. "/catalog_tokens.json"))
+  local pools = sanitize_value(decode_file(path .. "/catalog_pools.json"))
   local token_by_address = validate_tokens(tokens)
   validate_pools(pools, token_by_address)
 

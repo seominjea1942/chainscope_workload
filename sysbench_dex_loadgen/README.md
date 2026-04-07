@@ -113,6 +113,49 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   run
 ```
 
+## Embedding Modes
+
+`prepare_full.lua` now separates token semantic embeddings from the two deterministic pattern-vector tables:
+
+- `--token-embedding-mode=synthetic`
+  - default for local TiUP, CI, and offline smoke tests
+  - writes deterministic 1536-d vectors into `tokens.embedding`
+- `--token-embedding-mode=provider`
+  - calls the helper in `sysbench_dex_loadgen/tools/generate_token_embeddings.py`
+  - expects `OPENAI_API_KEY` and uses `--embedding-model` (`text-embedding-3-small` by default)
+- `--token-embedding-mode=off`
+  - skips token embedding writes entirely
+
+`pattern_embeddings` and `pattern_shape_embeddings` remain deterministic local feature vectors and do not depend on an external model API.
+
+## TiDB Cloud Vector Verification
+
+Use the live-schema verification script against a vector-capable TiDB Cloud database:
+
+```bash
+export TIDB_HOST='<tidb-cloud-host>'
+export TIDB_PORT=4000
+export TIDB_USER='<tidb-cloud-user>'
+export TIDB_PASS='<tidb-cloud-password>'
+export TIDB_DB='chainscope_vector_verify'
+export TIDB_CA='/path/to/ca.pem'
+
+bash sysbench_dex_loadgen/tests/test_vector_live_prepare.sh
+```
+
+The script:
+
+- creates the target database if needed
+- loads the live schema directly with the MySQL client
+- writes a token embedding plus one row in each vector companion table
+- checks that the three embedding columns remain native vector types
+- verifies the vector tables and token embedding column were populated
+
+Note:
+
+- the current local `sysbench 1.0.20` binary in this repository can seed local TiUP clusters, but fails TLS handshake against the tested TiDB Cloud endpoint with `error 2026: TLS/SSL error: No such file or directory (2)`
+- because of that client-library limitation, TiDB Cloud vector verification is performed with the MySQL CLI against the same live schema instead of running `prepare_full.lua` remotely
+
 ## External Catalog Workflow
 
 Seed from a distilled snapshot built by `snapshot_builder/`:
@@ -210,3 +253,5 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
 - Run `bash snapshot_builder/tests/test_snapshot_to_seed_workflow.sh` for the fixture-backed snapshot-to-seed path.
 - Use `bash sysbench_dex_loadgen/tests/test_live_workload.sh` for a playground-backed live smoke test.
 - Use `bash sysbench_dex_loadgen/tests/test_validation_report.sh` to confirm validation output is present.
+- Use `bash sysbench_dex_loadgen/tests/test_vector_companion_tables.sh` for local portable vector smoke coverage.
+- Use `bash sysbench_dex_loadgen/tests/test_vector_live_prepare.sh` for TiDB Cloud native vector verification.
