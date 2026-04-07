@@ -357,8 +357,8 @@ function M.validate(cfg)
   }
   assert(allowed_phases[cfg.phase], "phase must be bootstrap, shard-prepare, or materialize")
   assert(cfg.shard_id < cfg.shard_count, "shard-id must be less than shard-count")
-  if cfg.phase == "shard-prepare" then
-    assert(cfg.run_id and cfg.run_id ~= "", "run-id is required for phase=shard-prepare")
+  if cfg.phase == "shard-prepare" or cfg.phase == "materialize" then
+    assert(cfg.run_id and cfg.run_id ~= "", string.format("run-id is required for phase=%s", cfg.phase))
   end
 
   assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")

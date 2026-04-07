@@ -118,6 +118,8 @@ local function run_materialize_phase(con, cfg)
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run bootstrap first")
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM price_history")) or 0) > 0, "price_history table is empty; run shard-prepare first")
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM swap_transactions")) or 0) > 0, "swap_transactions table is empty; run shard-prepare first")
+  local existing_run = prepare_state.ensure_materialize_ready(con, cfg)
+  cfg.shard_count = existing_run.shard_count
 
   prepare_state.ensure_run(con, cfg, {
     phase = cfg.phase,

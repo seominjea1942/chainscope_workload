@@ -12,6 +12,15 @@ local function run_id(cfg)
   return string.format("%s-%s", cfg.profile or "run", cfg.phase or "bootstrap")
 end
 
+local function query_single_row(con, sql)
+  local result = con:query(sql)
+  if not result then
+    return nil
+  end
+
+  return result:fetch_row()
+end
+
 function M.ensure_run(con, cfg, manifest)
   local payload = manifest or {
     profile = cfg.profile,
@@ -39,6 +48,46 @@ function M.mark_shard(con, cfg, status)
     sql_quote(cfg.phase or "bootstrap"),
     sql_quote(status or "pending")
   ))
+end
+
+function M.load_run(con, cfg)
+  local row = query_single_row(con, string.format(
+    "SELECT run_id, phase, profile, shard_count FROM prepare_runs WHERE run_id = %s LIMIT 1",
+    sql_quote(run_id(cfg))
+  ))
+  if not row then
+    return nil
+  end
+
+  return {
+    run_id = row[1],
+    phase = row[2],
+    profile = row[3],
+    shard_count = tonumber(row[4]) or 0,
+  }
+end
+
+function M.ensure_materialize_ready(con, cfg)
+  local existing = M.load_run(con, cfg)
+  assert(existing, string.format("prepare run not found for run-id=%s; run shard-prepare first", tostring(cfg.run_id)))
+
+  local expected = math.max(1, tonumber(existing.shard_count) or 0)
+  local completed = tonumber(con:query_row(string.format(
+    "SELECT COUNT(*) FROM prepare_shard_progress WHERE run_id = %s AND phase = 'shard-prepare' AND status = 'completed'",
+    sql_quote(existing.run_id)
+  ))) or 0
+
+  assert(
+    completed == expected,
+    string.format(
+      "materialize requires all shard-prepare shards to complete for run-id=%s (completed %d/%d)",
+      existing.run_id,
+      completed,
+      expected
+    )
+  )
+
+  return existing
 end
 
 return M
