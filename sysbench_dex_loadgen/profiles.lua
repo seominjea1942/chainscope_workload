@@ -1,4 +1,16 @@
 local profiles = {
+  validation = {
+    profile = "validation",
+    token_count = 5000,
+    pool_count = 8000,
+    swap_count = 250000,
+    wallet_count = 25000,
+    event_count = 4000,
+    history_hours = 168,
+    candle_interval_min = 30,
+    hot_pool_ratio = 0.04,
+    top_pool_volume_share = 0.72,
+  },
   tiny = {
     profile = "tiny",
     token_count = 32,
