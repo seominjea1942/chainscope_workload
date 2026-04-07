@@ -6,12 +6,17 @@ function M.seed_wallet_profiles(con, cfg)
 
   con:query(string.format([[
     INSERT INTO wallet_profiles
-      (address, label, total_volume_usd, trade_count, first_seen, last_seen)
+      (address, label, total_volume, trade_count, buy_count, sell_count,
+       pools_traded, avg_trade_size, first_seen, last_seen)
     SELECT
       ranked.address,
       ranked.label,
-      ranked.total_volume_usd,
+      ranked.total_volume,
       ranked.trade_count,
+      ranked.buy_count,
+      ranked.sell_count,
+      ranked.pools_traded,
+      ranked.avg_trade_size,
       ranked.first_seen,
       ranked.last_seen
     FROM (
@@ -24,14 +29,18 @@ function M.seed_wallet_profiles(con, cfg)
           WHEN COUNT(*) >= 12 THEN 'active_trader'
           ELSE 'retail'
         END AS label,
-        ROUND(SUM(st.usd_value), 2) AS total_volume_usd,
+        ROUND(SUM(st.usd_value), 2) AS total_volume,
         COUNT(*) AS trade_count,
-        FROM_UNIXTIME(MIN(st.timestamp) / 1000) AS first_seen,
-        FROM_UNIXTIME(MAX(st.timestamp) / 1000) AS last_seen
+        SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count,
+        SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count,
+        COUNT(DISTINCT st.pool_address) AS pools_traded,
+        ROUND(AVG(st.usd_value), 2) AS avg_trade_size,
+        MIN(st.timestamp) AS first_seen,
+        MAX(st.timestamp) AS last_seen
       FROM swap_transactions st
       GROUP BY st.trader_wallet
     ) ranked
-    ORDER BY ranked.total_volume_usd DESC, ranked.trade_count DESC
+    ORDER BY ranked.total_volume DESC, ranked.trade_count DESC
     LIMIT %d
   ]], cfg.wallet_count))
 
