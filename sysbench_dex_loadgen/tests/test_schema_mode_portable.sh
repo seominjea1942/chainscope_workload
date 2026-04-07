@@ -29,3 +29,5 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
 
 "${MYSQL[@]}" "$DB" -e "SHOW TABLES LIKE 'pattern_embeddings';" | grep -q pattern_embeddings
 "${MYSQL[@]}" "$DB" -e "SHOW COLUMNS FROM tokens LIKE 'embedding';" | grep -q embedding
+"${MYSQL[@]}" "$DB" -e "SHOW COLUMNS FROM pattern_embeddings LIKE 'embedding';" | grep -q embedding
+"${MYSQL[@]}" "$DB" -e "SHOW COLUMNS FROM pattern_shape_embeddings LIKE 'embedding';" | grep -q embedding

@@ -1,4 +1,5 @@
 local profiles = require("profiles")
+local external_catalog = require("external_catalog")
 
 local M = {}
 
@@ -15,6 +16,9 @@ local option_definitions = {
   ["dry-run"] = {"Print resolved config only", false},
   ["schema-only"] = {"Create schema only and skip seeding", false},
   ["schema-mode"] = {"Schema mode: auto|live|portable", "auto"},
+  ["token-embedding-mode"] = {"Token embedding mode: synthetic|provider|off", "synthetic"},
+  ["embedding-model"] = {"Provider embedding model", "text-embedding-3-small"},
+  ["embedding-batch-size"] = {"Provider embedding batch size", 64},
   ["catalog-path"] = {"External distilled catalog directory", ""},
   ["insert-batch-size"] = {"Insert batch size", 500},
   ["live-batch-size"] = {"Rows per live write batch", 100},
@@ -94,25 +98,21 @@ local function parse_boolean(value)
   return nil
 end
 
-local function value_matches_default(value, default_value)
-  if value == nil then
+local function has_cli_override(name)
+  if not sysbench or not sysbench.cmdline or type(sysbench.cmdline.argv) ~= "table" then
     return false
   end
 
-  if type(default_value) == "boolean" then
-    return parse_boolean(value) == default_value
+  local prefix = "--" .. tostring(name) .. "="
+  local flag = "--" .. tostring(name)
+  for _, arg in ipairs(sysbench.cmdline.argv) do
+    local text = tostring(arg)
+    if text == flag or text:sub(1, #prefix) == prefix then
+      return true
+    end
   end
 
-  if type(default_value) == "number" then
-    return tonumber(value) == default_value
-  end
-
-  return tostring(value) == tostring(default_value)
-end
-
-local function has_cli_override(name)
-  local definition = option_definitions[name]
-  return definition ~= nil and not value_matches_default(read_option(name), definition[2])
+  return false
 end
 
 function M.prepare_options()
@@ -148,6 +148,7 @@ function M.resolve()
     ["history-hours"] = "history_hours",
     ["candle-interval-min"] = "candle_interval_min",
     ["seed"] = "seed",
+    ["embedding-batch-size"] = "embedding_batch_size",
     ["insert-batch-size"] = "insert_batch_size",
     ["live-batch-size"] = "live_batch_size",
     ["hot-pool-ratio"] = "hot_pool_ratio",
@@ -182,8 +183,26 @@ function M.resolve()
     cfg.schema_mode = tostring(read_option("schema-mode"))
   end
 
+  if has_cli_override("token-embedding-mode") then
+    cfg.token_embedding_mode = tostring(read_option("token-embedding-mode"))
+  end
+
+  if has_cli_override("embedding-model") then
+    cfg.embedding_model = tostring(read_option("embedding-model"))
+  end
+
   if has_cli_override("catalog-path") then
     cfg.catalog_path = tostring(read_option("catalog-path"))
+  end
+
+  if cfg.catalog_path and cfg.catalog_path ~= "" then
+    local manifest = external_catalog.read_manifest(cfg.catalog_path)
+    if not has_cli_override("token-count") then
+      cfg.token_count = tonumber(manifest.counts.tokens) or cfg.token_count
+    end
+    if not has_cli_override("pool-count") then
+      cfg.pool_count = tonumber(manifest.counts.pools) or cfg.pool_count
+    end
   end
 
   if has_cli_override("read-trending-mode") then
@@ -209,6 +228,16 @@ function M.validate(cfg)
   }
   assert(allowed_schema_modes[cfg.schema_mode], "schema-mode must be auto, live, or portable")
 
+  local allowed_token_embedding_modes = {
+    synthetic = true,
+    provider = true,
+    off = true,
+  }
+  assert(
+    allowed_token_embedding_modes[cfg.token_embedding_mode],
+    "token-embedding-mode must be synthetic, provider, or off"
+  )
+
   assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")
 
   local allowed_trending_modes = {
@@ -226,6 +255,7 @@ function M.print_summary(cfg)
   print(string.format("  swap_count: %d", cfg.swap_count))
   print(string.format("  schema_only: %s", tostring(cfg.schema_only)))
   print(string.format("  schema_mode: %s", cfg.schema_mode))
+  print(string.format("  token_embedding_mode: %s", cfg.token_embedding_mode))
   print(string.format("  history_hours: %d", cfg.history_hours))
   print(string.format("  candle_interval_min: %d", cfg.candle_interval_min))
   if cfg.catalog_path and cfg.catalog_path ~= "" then
