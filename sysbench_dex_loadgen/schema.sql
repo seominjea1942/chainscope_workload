@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS pools (
 
 CREATE TABLE IF NOT EXISTS swap_transactions (
   `id` bigint NOT NULL AUTO_RANDOM(5),
+  `generation_key` varchar(191) DEFAULT NULL,
   `signature` varchar(128) DEFAULT NULL,
   `timestamp` bigint DEFAULT NULL,
   `pool_address` varchar(64) DEFAULT NULL,
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS swap_transactions (
   `usd_value` double DEFAULT NULL,
   `trader_wallet` varchar(64) DEFAULT NULL,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_generation_key` (`generation_key`),
   KEY `idx_pool_time` (`pool_address`, `timestamp`),
   KEY `idx_trader` (`trader_wallet`),
   KEY `idx_timestamp` (`timestamp`),
@@ -137,6 +139,7 @@ CREATE TABLE IF NOT EXISTS pool_stats_live (
 
 CREATE TABLE IF NOT EXISTS price_history (
   `id` bigint NOT NULL AUTO_INCREMENT,
+  `generation_key` varchar(191) DEFAULT NULL,
   `pool_address` varchar(64) NOT NULL,
   `timestamp` bigint NOT NULL,
   `open` decimal(20,10) DEFAULT NULL,
@@ -145,6 +148,7 @@ CREATE TABLE IF NOT EXISTS price_history (
   `close` decimal(20,10) DEFAULT NULL,
   `volume` decimal(16,2) DEFAULT NULL,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_generation_key` (`generation_key`),
   KEY `idx_pool_ts` (`pool_address`, `timestamp`)
 );
 

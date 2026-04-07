@@ -2,10 +2,26 @@ local random = require("random")
 local reference = require("reference")
 local sql_util = require("sql_util")
 local epoch = require("epoch")
+local sharding = require("sharding")
 
 local M = {}
 
 local sql_quote = sql_util.quote
+
+local function stable_hash(text)
+  local hash = 0
+  for index = 1, #text do
+    hash = (hash * 131 + text:byte(index)) % 2147483647
+  end
+  return hash
+end
+
+local function effective_run_id(cfg)
+  if cfg.run_id and cfg.run_id ~= "" then
+    return cfg.run_id
+  end
+  return string.format("%s-%s", cfg.profile or "run", cfg.phase or "shard-prepare")
+end
 
 local function clamp(value, min_value, max_value)
   if value < min_value then
@@ -50,6 +66,17 @@ end
 
 local function aligned_end_epoch(cfg)
   local interval_seconds = cfg.candle_interval_min * 60
+  if cfg.phase == "shard-prepare" then
+    local seed_hash = stable_hash(string.format(
+      "%s:%d:%d:%d",
+      effective_run_id(cfg),
+      tonumber(cfg.shard_id) or 0,
+      tonumber(cfg.history_hours) or 0,
+      tonumber(cfg.candle_interval_min) or 0
+    ))
+    local fixed_epoch = 1700000000 + (seed_hash % (86400 * 30))
+    return fixed_epoch - (fixed_epoch % interval_seconds)
+  end
   local end_epoch = os.time()
   return end_epoch - (end_epoch % interval_seconds)
 end
@@ -112,8 +139,10 @@ local function flush_batch(con, batch)
 
   con:query(
     "INSERT INTO price_history " ..
-      "(pool_address, timestamp, open, high, low, close, volume) VALUES " ..
-      table.concat(batch, ",")
+      "(generation_key, pool_address, timestamp, open, high, low, close, volume) VALUES " ..
+      table.concat(batch, ",") ..
+      " ON DUPLICATE KEY UPDATE " ..
+      "open=VALUES(open), high=VALUES(high), low=VALUES(low), close=VALUES(close), volume=VALUES(volume)"
   )
 end
 
@@ -193,24 +222,86 @@ local function flush_swap_batch(con, batch)
   end
 
   con:query(
-    "INSERT IGNORE INTO swap_transactions " ..
-      "(signature, timestamp, pool_address, dex, side, base_amount, quote_amount, usd_value, trader_wallet) VALUES " ..
-      table.concat(batch, ",")
+    "INSERT INTO swap_transactions " ..
+      "(generation_key, signature, timestamp, pool_address, dex, side, base_amount, quote_amount, usd_value, trader_wallet) VALUES " ..
+      table.concat(batch, ",") ..
+      " ON DUPLICATE KEY UPDATE " ..
+      "timestamp=VALUES(timestamp), dex=VALUES(dex), side=VALUES(side), " ..
+      "base_amount=VALUES(base_amount), quote_amount=VALUES(quote_amount), " ..
+      "usd_value=VALUES(usd_value), trader_wallet=VALUES(trader_wallet)"
   )
+end
+
+local function assign_generation_metadata(pools, cfg)
+  local shard_count = math.max(1, tonumber(cfg.shard_count) or 1)
+
+  for _, pool in ipairs(pools or {}) do
+    if pool.home_shard == nil then
+      pool.home_shard = sharding.pool_home_shard(pool.address, shard_count)
+    end
+  end
+
+  return pools
+end
+
+local function pools_for_generation(pools, cfg)
+  local ranked = assign_generation_metadata(pools, cfg)
+  if cfg.phase == "shard-prepare" then
+    return sharding.filter_owned_pools(ranked, cfg)
+  end
+  return ranked
+end
+
+local function expected_swaps_for_shard(cfg)
+  if cfg.phase ~= "shard-prepare" then
+    return math.max(0, tonumber(cfg.swap_count) or 0)
+  end
+
+  local shard_count = math.max(1, tonumber(cfg.shard_count) or 1)
+  local swap_count = math.max(0, tonumber(cfg.swap_count) or 0)
+  local base = math.floor(swap_count / shard_count)
+  local remainder = swap_count % shard_count
+  local shard_id = tonumber(cfg.shard_id) or 0
+  if shard_id < remainder then
+    return base + 1
+  end
+  return base
+end
+
+local function make_generation_key(kind, cfg, pool_address, sequence_or_timestamp)
+  return string.format(
+    "%s:%s:%d:%s:%s",
+    kind,
+    effective_run_id(cfg),
+    tonumber(cfg.shard_id) or 0,
+    tostring(pool_address),
+    tostring(sequence_or_timestamp)
+  )
+end
+
+local function make_swap_signature(cfg, index)
+  local shard_id = tonumber(cfg.shard_id) or 0
+  local run_hash = stable_hash(effective_run_id(cfg))
+  return string.format("swap_r%08x_s%03d_i%08d", run_hash, shard_id, index)
 end
 
 function M.seed_price_history(con, pools, cfg)
   local inserted = 0
   local batch = {}
   local end_epoch = aligned_end_epoch(cfg)
+  local target_pools = pools_for_generation(pools, cfg)
 
-  con:query("DELETE FROM price_history")
+  if #target_pools == 0 then
+    return 0
+  end
 
-  for _, pool in ipairs(pools) do
+  for _, pool in ipairs(target_pools) do
     local candles = build_candles_for_pool(pool, cfg, end_epoch)
     for _, candle in ipairs(candles) do
+      local generation_key = make_generation_key("ph", cfg, candle.pool_address, candle.timestamp)
       batch[#batch + 1] = string.format(
-        "(%s, %d, %.10f, %.10f, %.10f, %.10f, %.2f)",
+        "(%s, %s, %d, %.10f, %.10f, %.10f, %.10f, %.2f)",
+        sql_quote(generation_key),
         sql_quote(candle.pool_address),
         candle.timestamp,
         candle.open,
@@ -235,8 +326,15 @@ end
 function M.seed_swaps(con, pools, cfg)
   local inserted = 0
   local batch = {}
-  local rng = random.new(cfg.seed)
-  local pool_picker = random.build_weighted_picker(pools, function(pool)
+  local seed = (tonumber(cfg.seed) or 0) + ((tonumber(cfg.shard_id) or 0) * 104729)
+  local rng = random.new(seed)
+  local target_pools = pools_for_generation(pools, cfg)
+
+  if #target_pools == 0 then
+    return 0
+  end
+
+  local pool_picker = random.build_weighted_picker(target_pools, function(pool)
     return math.max(0.1, pool_activity_hint(pool)) * (1 + ((tonumber(pool.volume_24h) or 0) / 500000.0))
   end)
   local wallets = build_wallets(cfg)
@@ -246,10 +344,9 @@ function M.seed_swaps(con, pools, cfg)
   local end_epoch = aligned_end_epoch(cfg)
   local start_epoch, _, total_candles = history_window(cfg, end_epoch)
   local history_span = math.max(1, end_epoch - start_epoch)
+  local target_swaps = expected_swaps_for_shard(cfg)
 
-  con:query("DELETE FROM swap_transactions")
-
-  for index = 1, cfg.swap_count do
+  for index = 1, target_swaps do
     local pool = pool_picker(rng)
     local wallet = wallet_picker(rng)
     local side = rng:uniform() < 0.5 and "buy" or "sell"
@@ -270,9 +367,11 @@ function M.seed_swaps(con, pools, cfg)
       quote_amount = usd_value * fee_multiplier
     end
 
+    local generation_key = make_generation_key("sw", cfg, pool.address, index)
     batch[#batch + 1] = string.format(
-      "(%s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
-      sql_quote(string.format("swap_%08d", index)),
+      "(%s, %s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
+      sql_quote(generation_key),
+      sql_quote(make_swap_signature(cfg, index)),
       block_epoch,
       sql_quote(pool.address),
       sql_quote(pool.dex or reference.dex_names[1]),
@@ -388,6 +487,15 @@ local function load_pools_from_db(con, cfg)
   return pools
 end
 
+function M.load_pools_for_prepare(con, cfg)
+  local pools = load_pools_from_db(con, cfg)
+  if not pools then
+    return {}
+  end
+  assign_generation_metadata(pools, cfg)
+  return pools
+end
+
 function M.build_live_state(cfg, thread_id, con)
   local pools
   if con then
@@ -455,8 +563,10 @@ function M.append_recent_swaps(con, cfg, state)
     end
 
     state.tx_counter = state.tx_counter + 1
+    local generation_key = string.format("live:%s:%d:%d", state.session_id, state.thread_id, state.tx_counter)
     batch[#batch + 1] = string.format(
-      "(%s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
+      "(%s, %s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
+      sql_quote(generation_key),
       sql_quote(string.format("live_%s_t%02d_%d_%08d", state.session_id, state.thread_id, now, state.tx_counter)),
       block_epoch,
       sql_quote(pool.address),

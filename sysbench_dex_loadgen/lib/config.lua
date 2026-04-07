@@ -2,6 +2,88 @@ local profiles = require("profiles")
 
 local M = {}
 
+local function ensure_json_encode_compat()
+  local ok, json = pcall(require, "json")
+  if not ok or type(json) ~= "table" or type(json.encode) == "function" then
+    return
+  end
+
+  local function escape_string(value)
+    local text = tostring(value)
+    text = text:gsub("\\", "\\\\")
+    text = text:gsub("\"", "\\\"")
+    text = text:gsub("\b", "\\b")
+    text = text:gsub("\f", "\\f")
+    text = text:gsub("\n", "\\n")
+    text = text:gsub("\r", "\\r")
+    text = text:gsub("\t", "\\t")
+    return text
+  end
+
+  local function is_array(tbl)
+    local max_index = 0
+    local count = 0
+    for key, _ in pairs(tbl) do
+      if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
+        return false, 0
+      end
+      if key > max_index then
+        max_index = key
+      end
+      count = count + 1
+    end
+    return max_index == count, max_index
+  end
+
+  local encode_value
+
+  encode_value = function(value)
+    local value_type = type(value)
+    if value_type == "nil" then
+      return "null"
+    end
+
+    if value_type == "boolean" or value_type == "number" then
+      return tostring(value)
+    end
+
+    if value_type == "string" then
+      return "\"" .. escape_string(value) .. "\""
+    end
+
+    if value_type == "table" then
+      local array_like, max_index = is_array(value)
+      if array_like then
+        local parts = {}
+        for index = 1, max_index do
+          parts[#parts + 1] = encode_value(value[index])
+        end
+        return "[" .. table.concat(parts, ",") .. "]"
+      end
+
+      local keys = {}
+      for key, _ in pairs(value) do
+        keys[#keys + 1] = tostring(key)
+      end
+      table.sort(keys)
+
+      local parts = {}
+      for _, key in ipairs(keys) do
+        parts[#parts + 1] = "\"" .. escape_string(key) .. "\":" .. encode_value(value[key])
+      end
+      return "{" .. table.concat(parts, ",") .. "}"
+    end
+
+    error("unsupported JSON value type: " .. value_type)
+  end
+
+  json.encode = function(value)
+    return encode_value(value)
+  end
+end
+
+ensure_json_encode_compat()
+
 local option_definitions = {
   ["phase"] = {"Execution phase: bootstrap|shard-prepare|materialize", "bootstrap"},
   ["profile"] = {"Preset profile name", "tiny"},
@@ -182,6 +264,32 @@ function M.resolve()
     end
   end
 
+  local hot_pool_count_explicit = has_cli_override("hot-pool-count")
+  local warm_pool_count_explicit = has_cli_override("warm-pool-count")
+
+  if not hot_pool_count_explicit then
+    cfg.hot_pool_count = math.max(1, math.floor((cfg.pool_count * 0.025) + 0.5))
+  end
+
+  if not warm_pool_count_explicit then
+    cfg.warm_pool_count = math.max(0, math.floor((cfg.pool_count * 0.15) + 0.5))
+  end
+
+  if (not hot_pool_count_explicit or not warm_pool_count_explicit) and
+      ((cfg.hot_pool_count + cfg.warm_pool_count) > cfg.pool_count) then
+    local overflow = (cfg.hot_pool_count + cfg.warm_pool_count) - cfg.pool_count
+
+    if not warm_pool_count_explicit then
+      local reduce_warm = math.min(cfg.warm_pool_count, overflow)
+      cfg.warm_pool_count = cfg.warm_pool_count - reduce_warm
+      overflow = overflow - reduce_warm
+    end
+
+    if overflow > 0 and not hot_pool_count_explicit then
+      cfg.hot_pool_count = math.max(0, cfg.hot_pool_count - overflow)
+    end
+  end
+
   if has_cli_override("dry-run") then
     local dry_run = parse_boolean(read_option("dry-run"))
     cfg.dry_run = dry_run
@@ -199,6 +307,7 @@ function M.resolve()
   if has_cli_override("phase") then
     cfg.phase = tostring(read_option("phase"))
   end
+  cfg.phase_explicit = has_cli_override("phase")
 
   if has_cli_override("catalog-path") then
     cfg.catalog_path = tostring(read_option("catalog-path"))
@@ -232,6 +341,7 @@ function M.validate(cfg)
   assert(cfg.live_batch_size > 0, "live-batch-size must be > 0")
   assert(cfg.hot_pool_count >= 0, "hot-pool-count must be >= 0")
   assert(cfg.warm_pool_count >= 0, "warm-pool-count must be >= 0")
+  assert((cfg.hot_pool_count + cfg.warm_pool_count) <= cfg.pool_count, "hot-pool-count + warm-pool-count must be <= pool-count")
 
   local allowed_schema_modes = {
     auto = true,
@@ -247,6 +357,9 @@ function M.validate(cfg)
   }
   assert(allowed_phases[cfg.phase], "phase must be bootstrap, shard-prepare, or materialize")
   assert(cfg.shard_id < cfg.shard_count, "shard-id must be less than shard-count")
+  if cfg.phase == "shard-prepare" then
+    assert(cfg.run_id and cfg.run_id ~= "", "run-id is required for phase=shard-prepare")
+  end
 
   assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")
 
