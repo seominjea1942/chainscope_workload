@@ -193,7 +193,7 @@ local function flush_swap_batch(con, batch)
   end
 
   con:query(
-    "INSERT INTO swap_transactions " ..
+    "INSERT IGNORE INTO swap_transactions " ..
       "(signature, timestamp, pool_address, dex, side, base_amount, quote_amount, usd_value, trader_wallet) VALUES " ..
       table.concat(batch, ",")
   )
@@ -413,6 +413,7 @@ function M.build_live_state(cfg, thread_id, con)
     wallet_picker = random.build_weighted_picker(wallets, function(wallet)
       return wallet.activity_weight
     end),
+    session_id = string.format("%08x", math.floor(os.time() * 1000 + os.clock() * 1000000) % 0xFFFFFFFF),
     thread_id = thread_id or 0,
     tx_counter = 0,
     candle_counter = 0,
@@ -456,7 +457,7 @@ function M.append_recent_swaps(con, cfg, state)
     state.tx_counter = state.tx_counter + 1
     batch[#batch + 1] = string.format(
       "(%s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
-      sql_quote(string.format("live_t%02d_%d_%08d", state.thread_id, now, state.tx_counter)),
+      sql_quote(string.format("live_%s_t%02d_%d_%08d", state.session_id, state.thread_id, now, state.tx_counter)),
       block_epoch,
       sql_quote(pool.address),
       sql_quote(pool.dex or reference.dex_names[1]),

@@ -25,6 +25,11 @@ local option_definitions = {
   ["bot-wallet-ratio"] = {"Bot wallet ratio", 0.08},
   ["event-rate"] = {"Derived event rate", 0.05},
   ["spike-probability"] = {"Volatility spike probability", 0.02},
+  ["write-ratio"] = {"Write ratio percentage 0-100", 70},
+  ["read-pool-detail-weight"] = {"Pool detail read weight", 40},
+  ["read-aggregation-weight"] = {"Aggregation read weight", 30},
+  ["read-trending-weight"] = {"Trending read weight", 30},
+  ["read-trending-mode"] = {"Trending query mode: light|heavy", "light"},
 }
 
 local positive_only_options = {
@@ -181,6 +186,10 @@ function M.resolve()
     cfg.catalog_path = tostring(read_option("catalog-path"))
   end
 
+  if has_cli_override("read-trending-mode") then
+    cfg.read_trending_mode = tostring(read_option("read-trending-mode"))
+  end
+
   return cfg
 end
 
@@ -199,6 +208,14 @@ function M.validate(cfg)
     portable = true,
   }
   assert(allowed_schema_modes[cfg.schema_mode], "schema-mode must be auto, live, or portable")
+
+  assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")
+
+  local allowed_trending_modes = {
+    light = true,
+    heavy = true,
+  }
+  assert(allowed_trending_modes[cfg.read_trending_mode], "read-trending-mode must be light or heavy")
 end
 
 function M.print_summary(cfg)

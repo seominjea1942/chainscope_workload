@@ -5,6 +5,7 @@ docs/plans/
 # Local secrets and connection overrides
 .env
 .env.*
+*.conf
 
 # OS and editor noise
 .DS_Store
