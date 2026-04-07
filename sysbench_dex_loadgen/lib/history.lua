@@ -167,6 +167,15 @@ local function build_wallets(cfg)
   return wallets
 end
 
+local function build_wallet_coverage_sequence(wallets, swap_count)
+  local sequence = {}
+  local limit = math.min(#wallets, math.max(0, swap_count or 0))
+  for index = 1, limit do
+    sequence[index] = wallets[index]
+  end
+  return sequence
+end
+
 local function sample_trade_usd_value(rng, wallet, pool)
   local liquidity_usd = math.max(1000.0, tonumber(pool.liquidity_usd) or 1000.0)
   local activity_score = math.max(0.2, pool_activity_hint(pool))
@@ -239,6 +248,7 @@ function M.seed_swaps(con, pools, cfg)
     return math.max(0.1, pool_activity_hint(pool)) * (1 + ((tonumber(pool.volume_24h) or 0) / 500000.0))
   end)
   local wallets = build_wallets(cfg)
+  local wallet_coverage_sequence = build_wallet_coverage_sequence(wallets, cfg.swap_count)
   local wallet_picker = random.build_weighted_picker(wallets, function(wallet)
     return wallet.activity_weight
   end)
@@ -250,7 +260,7 @@ function M.seed_swaps(con, pools, cfg)
 
   for index = 1, cfg.swap_count do
     local pool = pool_picker(rng)
-    local wallet = wallet_picker(rng)
+    local wallet = wallet_coverage_sequence[index] or wallet_picker(rng)
     local side = rng:uniform() < 0.5 and "buy" or "sell"
     local progress = rng:uniform()
     local candle_index = math.max(1, math.min(total_candles, math.floor(progress * math.max(1, total_candles - 1)) + 1))

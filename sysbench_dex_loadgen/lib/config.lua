@@ -1,4 +1,5 @@
 local profiles = require("profiles")
+local external_catalog = require("external_catalog")
 
 local M = {}
 
@@ -92,25 +93,21 @@ local function parse_boolean(value)
   return nil
 end
 
-local function value_matches_default(value, default_value)
-  if value == nil then
+local function has_cli_override(name)
+  if not sysbench or not sysbench.cmdline or type(sysbench.cmdline.argv) ~= "table" then
     return false
   end
 
-  if type(default_value) == "boolean" then
-    return parse_boolean(value) == default_value
+  local prefix = "--" .. tostring(name) .. "="
+  local flag = "--" .. tostring(name)
+  for _, arg in ipairs(sysbench.cmdline.argv) do
+    local text = tostring(arg)
+    if text == flag or text:sub(1, #prefix) == prefix then
+      return true
+    end
   end
 
-  if type(default_value) == "number" then
-    return tonumber(value) == default_value
-  end
-
-  return tostring(value) == tostring(default_value)
-end
-
-local function has_cli_override(name)
-  local definition = option_definitions[name]
-  return definition ~= nil and not value_matches_default(read_option(name), definition[2])
+  return false
 end
 
 function M.prepare_options()
@@ -191,6 +188,16 @@ function M.resolve()
 
   if has_cli_override("catalog-path") then
     cfg.catalog_path = tostring(read_option("catalog-path"))
+  end
+
+  if cfg.catalog_path and cfg.catalog_path ~= "" then
+    local manifest = external_catalog.read_manifest(cfg.catalog_path)
+    if not has_cli_override("token-count") then
+      cfg.token_count = tonumber(manifest.counts.tokens) or cfg.token_count
+    end
+    if not has_cli_override("pool-count") then
+      cfg.pool_count = tonumber(manifest.counts.pools) or cfg.pool_count
+    end
   end
 
   return cfg

@@ -5,8 +5,10 @@ import hashlib
 import json
 import math
 import os
+import time
 import sys
 import urllib.request
+import urllib.error
 
 
 def parse_args() -> argparse.Namespace:
@@ -59,27 +61,60 @@ def provider_inputs(tokens: list[dict]) -> list[str]:
     return rows
 
 
-def fetch_provider_embeddings(tokens: list[dict], model: str, batch_size: int) -> list[str]:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY is required for provider mode")
+def fetch_provider_embeddings(tokens: list[dict], model: str, batch_size: int, dim: int) -> list[str]:
+    openrouter_api_key = os.environ.get("OPENROUTER_API_KEY")
+    openai_api_key = os.environ.get("OPENAI_API_KEY")
+    if openrouter_api_key:
+        endpoint = "https://openrouter.ai/api/v1/embeddings"
+        api_key = openrouter_api_key
+        if "/" not in model:
+            model = f"openai/{model}"
+    elif openai_api_key:
+        endpoint = "https://api.openai.com/v1/embeddings"
+        api_key = openai_api_key
+    else:
+        raise RuntimeError("provider mode requires OPENROUTER_API_KEY or OPENAI_API_KEY")
 
     outputs: list[str] = []
     inputs = provider_inputs(tokens)
     for index in range(0, len(inputs), batch_size):
         batch = inputs[index:index + batch_size]
-        payload = json.dumps({"model": model, "input": batch}).encode("utf-8")
-        request = urllib.request.Request(
-            "https://api.openai.com/v1/embeddings",
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(request) as response:
-            body = json.loads(response.read().decode("utf-8"))
+        payload_object = {"model": model, "input": batch}
+        if endpoint == "https://openrouter.ai/api/v1/embeddings":
+            payload_object["dimensions"] = dim
+        payload = json.dumps(payload_object).encode("utf-8")
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        if endpoint == "https://openrouter.ai/api/v1/embeddings":
+            headers["HTTP-Referer"] = "https://github.com/pingcap/pov_projs/chainscope_workload"
+            headers["X-Title"] = "chainscope_workload"
+
+        request = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+        body = None
+        last_error = None
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    body = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as err:
+                last_error = err
+                response_body = err.read().decode("utf-8", errors="replace")
+                if err.code not in (429, 500, 502, 503, 529) or attempt == 4:
+                    raise RuntimeError(
+                        f"embedding provider request failed with HTTP {err.code}: {response_body}"
+                    ) from err
+            except urllib.error.URLError as err:
+                last_error = err
+                if attempt == 4:
+                    raise RuntimeError(f"embedding provider request failed: {err}") from err
+            time.sleep(2 ** attempt)
+
+        if body is None:
+            raise RuntimeError(f"embedding provider request failed: {last_error}")
         for row in body["data"]:
             outputs.append(vector_literal(row["embedding"]))
     return outputs
@@ -101,7 +136,7 @@ def main() -> int:
         json.dump(rows, sys.stdout)
         return 0
 
-    vectors = fetch_provider_embeddings(tokens, model=args.model, batch_size=args.batch_size)
+    vectors = fetch_provider_embeddings(tokens, model=args.model, batch_size=args.batch_size, dim=args.dim)
     rows = []
     for token, embedding in zip(tokens, vectors):
         rows.append({"address": token["address"], "embedding": embedding})

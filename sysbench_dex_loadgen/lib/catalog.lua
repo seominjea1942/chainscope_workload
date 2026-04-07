@@ -239,6 +239,13 @@ local function count_split(total, bias)
   return buys, math.max(0, total - buys)
 end
 
+local function clamp_imported_price_change(value, min_value, max_value)
+  if value == nil then
+    return nil
+  end
+  return clamp(tonumber(value) or 0, min_value, max_value)
+end
+
 local function build_pool_record(index, base_token, quote_token, numeric_seed, cfg)
   local dex_names = reference.dex_names
   local dex = dex_names[((index - 1) % #dex_names) + 1]
@@ -354,10 +361,10 @@ local function normalize_imported_pools(imported_pools, token_by_address)
     record.pool_created_at = db_datetime_from_snapshot(pool.pool_created_at or pool.pair_created_at or snapshot_at)
     record.last_updated = snapshot_at
     record.pool_type = pool.pool_type or "AMM"
-    record.price_change_24h = tonumber(pool.price_change_24h) or record.price_change_24h
-    record.price_change_6h = tonumber(pool.price_change_6h) or clamp(record.price_change_24h * 0.56, -30, 110)
-    record.price_change_1h = tonumber(pool.price_change_1h) or clamp(record.price_change_24h * 0.18, -14, 35)
-    record.price_change_5m = tonumber(pool.price_change_5m) or clamp(record.price_change_1h * 0.22, -6, 10)
+    record.price_change_24h = clamp_imported_price_change(pool.price_change_24h, -95.0, 350.0) or record.price_change_24h
+    record.price_change_6h = clamp_imported_price_change(pool.price_change_6h, -70.0, 180.0) or clamp(record.price_change_24h * 0.56, -30, 110)
+    record.price_change_1h = clamp_imported_price_change(pool.price_change_1h, -35.0, 90.0) or clamp(record.price_change_24h * 0.18, -14, 35)
+    record.price_change_5m = clamp_imported_price_change(pool.price_change_5m, -12.0, 25.0) or clamp(record.price_change_1h * 0.22, -6, 10)
     record.txns_24h_buys = tonumber(pool.txns_24h_buys) or tonumber(pool.txns_24h_buy_count) or record.txns_24h_buys
     record.txns_24h_sells = tonumber(pool.txns_24h_sells) or tonumber(pool.txns_24h_sell_count) or record.txns_24h_sells
     record.txns_1h_buys = tonumber(pool.txns_1h_buys) or record.txns_1h_buys

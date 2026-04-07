@@ -366,6 +366,15 @@ function M.seed_events(con, cfg)
   local smart_money_swaps = filter_rows(swaps, function(row)
     return row.label == "smart_money"
   end)
+  if #smart_money_swaps == 0 then
+    smart_money_swaps = filter_rows(swaps, function(row)
+      local amount = tonumber(row.usd_value) or 0
+      return amount >= 500 and amount < 5000 and row.label ~= "whale"
+    end)
+  end
+  if #smart_money_swaps == 0 then
+    smart_money_swaps = ordinary_swaps
+  end
 
   local quotas = compute_event_quotas(event_count)
   local category_order = {
@@ -455,13 +464,14 @@ function M.seed_events(con, cfg)
     }
   end
 
-  local function push_event(event)
+  local function push_event(event, options)
+    options = options or {}
     if not event or #events >= event_count then
       return false
     end
 
     local pool_address = tostring(event.pool_address or "")
-    if pool_address ~= "" and (pool_counts[pool_address] or 0) >= max_pool_events then
+    if not options.ignore_pool_cap and pool_address ~= "" and (pool_counts[pool_address] or 0) >= max_pool_events then
       return false
     end
 
@@ -471,7 +481,8 @@ function M.seed_events(con, cfg)
       tostring(event.trader_wallet or ""),
       event.description or "",
     }, "|")
-    if (recent_keys[dedupe_key] or 0) >= 3 then
+    local recent_limit = tonumber(options.recent_limit) or 3
+    if not options.ignore_recent and (recent_keys[dedupe_key] or 0) >= recent_limit then
       return false
     end
 
@@ -498,6 +509,7 @@ function M.seed_events(con, cfg)
   end
 
   local sequence = 0
+  local stalled_rounds = 0
   while #events < event_count do
     local progressed = false
 
@@ -515,14 +527,31 @@ function M.seed_events(con, cfg)
     end
 
     if not progressed then
-      local fallback, ordinal = next_candidate("swap")
-      if not fallback then
+      stalled_rounds = stalled_rounds + 1
+      local forced = false
+      for attempt = 1, 512 do
+        local category = category_order[((stalled_rounds + attempt - 1) % #category_order) + 1]
+        local fallback, ordinal = next_candidate(category)
+        if fallback then
+          sequence = sequence + 1
+          local ignore_recent = stalled_rounds >= 2 or attempt > 32
+          local ignore_pool_cap = stalled_rounds >= 4
+          local recent_limit = ignore_recent and 6 or 3
+          if push_event(build_event(category, fallback, ordinal + stalled_rounds, sequence), {
+            ignore_recent = ignore_recent,
+            ignore_pool_cap = ignore_pool_cap,
+            recent_limit = recent_limit,
+          }) then
+            forced = true
+            break
+          end
+        end
+      end
+      if not forced then
         break
       end
-      sequence = sequence + 1
-      if not push_event(build_event("swap", fallback, ordinal, sequence)) then
-        break
-      end
+    else
+      stalled_rounds = 0
     end
   end
 
