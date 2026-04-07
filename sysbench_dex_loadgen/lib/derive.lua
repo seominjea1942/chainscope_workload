@@ -5,7 +5,7 @@ function M.seed_wallet_profiles(con, cfg)
   con:query("DELETE FROM wallet_profiles")
 
   con:query(string.format([[
-    INSERT INTO wallet_profiles
+    REPLACE INTO wallet_profiles
       (address, label, total_volume, trade_count, buy_count, sell_count,
        pools_traded, avg_trade_size, first_seen, last_seen)
     SELECT
@@ -51,7 +51,7 @@ function M.seed_pool_stats(con)
   con:query("DELETE FROM pool_stats_live")
 
   con:query([[
-    INSERT INTO pool_stats_live
+    REPLACE INTO pool_stats_live
       (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
     SELECT
       st.pool_address,
