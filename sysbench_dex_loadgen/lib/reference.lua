@@ -37,4 +37,8 @@ M.dex_names = {
   "Raydium", "Meteora", "Orca", "pumpfun", "pumpswap",
 }
 
+M.generation_tiers = {
+  "hot", "warm", "cold",
+}
+
 return M

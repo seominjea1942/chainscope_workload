@@ -1,6 +1,7 @@
 local external_catalog = require("external_catalog")
 local reference = require("reference")
 local sql_util = require("sql_util")
+local universe = require("universe")
 
 local M = {}
 
@@ -544,12 +545,9 @@ function M.seed(con, cfg)
     imported_catalog = external_catalog.load(cfg.catalog_path)
   end
 
-  local raw_tokens = build_static_tokens()
-  local imported_tokens = imported_catalog and normalize_imported_tokens(imported_catalog.tokens) or nil
-  local tokens = finalize_token_records(raw_tokens, cfg, imported_tokens)
-  local token_by_address = build_token_index(tokens)
-  local imported_pools = imported_catalog and normalize_imported_pools(imported_catalog.pools, token_by_address) or nil
-  local pools = build_merged_pools(tokens, cfg, imported_pools)
+  local built = universe.build(imported_catalog, cfg)
+  local tokens = built.tokens
+  local pools = built.pools
   local safety_rows = build_token_safety(tokens, pools)
 
   con:query("DELETE FROM token_safety")
