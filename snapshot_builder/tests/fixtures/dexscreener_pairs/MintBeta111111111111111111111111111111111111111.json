@@ -1,0 +1,29 @@
+[
+  {
+    "chainId": "solana",
+    "dexId": "orca",
+    "pairAddress": "pair-beta-gamma",
+    "baseToken": {
+      "address": "MintBeta111111111111111111111111111111111111111",
+      "symbol": "BETA",
+      "name": "Beta Token"
+    },
+    "quoteToken": {
+      "address": "MintGamma1111111111111111111111111111111111111",
+      "symbol": "GAMMA",
+      "name": "Gamma Token"
+    },
+    "priceUsd": "1.25",
+    "fdv": "2800000",
+    "liquidity": {
+      "usd": "3600"
+    },
+    "volume": {
+      "h24": "1300"
+    },
+    "labels": [
+      "frontier"
+    ],
+    "pairCreatedAt": 1704499200000
+  }
+]

@@ -1,0 +1,56 @@
+[
+  {
+    "chainId": "solana",
+    "dexId": "raydium",
+    "pairAddress": "pair-seed-alpha",
+    "baseToken": {
+      "address": "MintAlpha11111111111111111111111111111111111111",
+      "symbol": "ALPHA",
+      "name": "Alpha Token"
+    },
+    "quoteToken": {
+      "address": "SeedMintQuote111111111111111111111111111111111111",
+      "symbol": "SEED",
+      "name": "Seed Quote"
+    },
+    "priceUsd": "3.25",
+    "fdv": "4200000",
+    "liquidity": {
+      "usd": "5000"
+    },
+    "volume": {
+      "h24": "2000"
+    },
+    "labels": [
+      "seed"
+    ],
+    "pairCreatedAt": 1704240000000
+  },
+  {
+    "chainId": "solana",
+    "dexId": "meteora",
+    "pairAddress": "pair-seed-beta",
+    "baseToken": {
+      "address": "MintBeta111111111111111111111111111111111111111",
+      "symbol": "BETA",
+      "name": "Beta Token"
+    },
+    "quoteToken": {
+      "address": "SeedMintQuote111111111111111111111111111111111111",
+      "symbol": "SEED",
+      "name": "Seed Quote"
+    },
+    "priceUsd": "1.10",
+    "fdv": "2500000",
+    "liquidity": {
+      "usd": "4500"
+    },
+    "volume": {
+      "h24": "1800"
+    },
+    "labels": [
+      "seed"
+    ],
+    "pairCreatedAt": 1704326400000
+  }
+]

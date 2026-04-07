@@ -38,16 +38,12 @@ More detail for every command and important flag is in [docs/command-reference.m
 
 ## Current Checkout Notes
 
-The code currently assumes a few optional files that are not committed in this checkout:
+The default `snapshot_builder/config/seeds.json` is still intentionally not committed
+in this checkout, so pass `--seed-config` explicitly when using
+`snapshot_builder/build_snapshot.py`.
 
-- `snapshot_builder/config/seeds.json`
-- `snapshot_builder/tests/fixtures/...`
-
-That means:
-
-- pass `--seed-config` explicitly when using `snapshot_builder/build_snapshot.py`
-- provide your own fixture paths if you want a fully offline fixture-backed snapshot run
-- otherwise use live upstream APIs
+Fixture-backed offline validation data now ships in
+`snapshot_builder/tests/fixtures/`.
 
 ## Minimal Snapshot Workflow
 

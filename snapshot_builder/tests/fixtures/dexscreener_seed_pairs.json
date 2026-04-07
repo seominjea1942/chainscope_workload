@@ -1,0 +1,56 @@
+[
+  {
+    "chainId": "solana",
+    "dexId": "raydium",
+    "pairAddress": "pool-sol-usdc",
+    "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "symbol": "SOL",
+      "name": "Solana"
+    },
+    "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "symbol": "USDC",
+      "name": "USD Coin"
+    },
+    "priceUsd": "182.0",
+    "fdv": "1200000000",
+    "liquidity": {
+      "usd": "1500000"
+    },
+    "volume": {
+      "h24": "450000"
+    },
+    "labels": [
+      "bluechip"
+    ],
+    "pairCreatedAt": 1704067200000
+  },
+  {
+    "chainId": "solana",
+    "dexId": "orca",
+    "pairAddress": "pool-bonk-sol",
+    "baseToken": {
+      "address": "BonkMint111111111111111111111111111111111111111",
+      "symbol": "BONK",
+      "name": "Bonk"
+    },
+    "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "symbol": "SOL",
+      "name": "Solana"
+    },
+    "priceUsd": "0.000032",
+    "fdv": "95000000",
+    "liquidity": {
+      "usd": "220000"
+    },
+    "volume": {
+      "h24": "180000"
+    },
+    "labels": [
+      "meme"
+    ],
+    "pairCreatedAt": 1704153600000
+  }
+]
