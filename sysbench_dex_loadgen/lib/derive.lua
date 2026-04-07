@@ -1,6 +1,7 @@
 local sql_util = require("sql_util")
 
 local M = {}
+local epoch = require("epoch")
 
 local sql_value = sql_util.value
 
@@ -189,8 +190,9 @@ function M.seed_wallet_profiles(con, cfg)
   con:query("DELETE FROM wallet_profiles")
 
   con:query(string.format([[
-    INSERT INTO wallet_profiles
-      (address, label, total_volume, trade_count, buy_count, sell_count, pools_traded, avg_trade_size, first_seen, last_seen)
+    REPLACE INTO wallet_profiles
+      (address, label, total_volume, trade_count, buy_count, sell_count,
+       pools_traded, avg_trade_size, first_seen, last_seen)
     SELECT
       ranked.address,
       CASE
@@ -234,7 +236,7 @@ function M.seed_pool_stats(con)
   con:query("DELETE FROM pool_stats_live")
 
   con:query([[
-    INSERT INTO pool_stats_live
+    REPLACE INTO pool_stats_live
       (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
     SELECT
       p.address AS pool_address,
@@ -256,7 +258,7 @@ function M.seed_pool_stats(con)
         SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
         SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h
       FROM swap_transactions st
-      WHERE st.timestamp >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 24 HOUR)
+      WHERE st.timestamp >= ]] .. epoch.sql_unix_ms("UTC_TIMESTAMP() - INTERVAL 24 HOUR") .. [[
       GROUP BY st.pool_address
     ) agg
       ON agg.pool_address = p.address
@@ -324,7 +326,7 @@ function M.seed_events(con, cfg)
         token_quote_symbol,
         liquidity_usd,
         volume_24h,
-        COALESCE(UNIX_TIMESTAMP(pool_created_at), UNIX_TIMESTAMP(UTC_TIMESTAMP())) AS pool_created_ts
+        COALESCE(]] .. epoch.sql_unix_ms("pool_created_at") .. [[, ]] .. epoch.sql_unix_ms("UTC_TIMESTAMP()") .. [[) AS pool_created_ts
       FROM pools
       ORDER BY pool_created_at DESC, address ASC
       LIMIT %d
@@ -347,9 +349,8 @@ function M.seed_events(con, cfg)
 
   local latest_swap_ts = 0
   for _, row in ipairs(swaps) do
-    latest_swap_ts = math.max(latest_swap_ts, tonumber(row.timestamp) or 0)
+    latest_swap_ts = math.max(latest_swap_ts, epoch.normalize_epoch_ms(row.timestamp) or 0)
   end
-  latest_swap_ts = latest_swap_ts * 1000
 
   local ordinary_swaps = swaps
   local large_trade_swaps = filter_rows(swaps, function(row)
@@ -431,7 +432,7 @@ function M.seed_events(con, cfg)
   local function build_event(category, row, ordinal, sequence)
     if category == "new_pool" or category == "liquidity_add" or category == "liquidity_remove" then
       local severity = category == "new_pool" and "medium" or "low"
-      local base_ts = math.max(latest_swap_ts - (sequence * 250), (tonumber(row.pool_created_ts) or 0) * 1000)
+      local base_ts = math.max(latest_swap_ts - (sequence * 250), epoch.normalize_epoch_ms(row.pool_created_ts) or 0)
       return {
         event_type = category,
         severity = severity,
@@ -456,7 +457,7 @@ function M.seed_events(con, cfg)
       event_type = category,
       severity = severity,
       description = build_swap_description(category, row, ordinal),
-      timestamp = ((tonumber(row.timestamp) or 0) * 1000) + ((sequence - 1) % 997),
+      timestamp = (epoch.normalize_epoch_ms(row.timestamp) or 0) + ((sequence - 1) % 997),
       pool_address = row.pool_address,
       dex = row.dex,
       trader_wallet = row.trader_wallet,

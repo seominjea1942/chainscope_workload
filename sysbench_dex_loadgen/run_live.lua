@@ -14,6 +14,7 @@ local derive = require("derive")
 local history = require("history")
 local auxiliary = require("auxiliary")
 local vector_tables = require("vector_tables")
+local read_queries = require("read_queries")
 
 sysbench.cmdline.options = config.live_options()
 
@@ -40,15 +41,23 @@ end
 
 function event()
   state.event_counter = state.event_counter + 1
-  history.append_recent_swaps(con, cfg, state)
+  local roll = state.rng:uniform() * 100
 
-  -- Candle refresh replaces the current interval rows, so keep it single-writer.
-  if state.is_coordinator then
-    history.append_recent_candles(con, cfg, state)
-  end
+  if roll < cfg.write_ratio then
+    -- Write path: swap append, candle update, derive refresh
+    history.append_recent_swaps(con, cfg, state)
 
-  if state.is_coordinator and state.event_counter % state.derive_every == 0 then
-    derive.refresh_live_tables(con, cfg)
+    -- Candle refresh replaces the current interval rows, so keep it single-writer.
+    if state.is_coordinator then
+      history.append_recent_candles(con, cfg, state)
+    end
+
+    if state.is_coordinator and state.event_counter % state.derive_every == 0 then
+      derive.refresh_live_tables(con, cfg)
+    end
+  else
+    -- Read path: pool detail, volume aggregation, or trending query
+    read_queries.dispatch_read(con, state, cfg)
   end
 end
 

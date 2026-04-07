@@ -23,6 +23,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   --token-count=100 \
   --pool-count=120 \
   run

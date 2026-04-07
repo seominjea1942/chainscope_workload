@@ -2,6 +2,12 @@
 
 Standalone `sysbench + Lua` tooling for seeding and driving a DEX-like demo dataset.
 
+The current prepare path is aligned to the observed `chainscope` contract for:
+
+- `wallet_profiles`
+- millisecond epoch semantics in bigint history columns
+- a default historical seed window of about 30 days
+
 ## Quick Start
 
 Start a local TiDB test cluster if you do not already have one:
@@ -21,6 +27,9 @@ Seed a demo database with the tiny profile:
   --profile=tiny \
   --schema-mode=portable
 ```
+
+`tiny` now defaults to a 30-day historical window so the generated swap stream looks more like a continuous recent dataset.
+For faster local smoke tests, add `--history-hours=6`.
 
 Drive live append traffic against the same dataset:
 
@@ -126,14 +135,34 @@ When `--catalog-path` is present:
 
 At the end of seeding it prints a validation summary with per-table row counts and orphan checks.
 
+## Time Semantics
+
+Bigint history fields are stored as Unix epoch milliseconds:
+
+- `price_history.timestamp`
+- `swap_transactions.timestamp`
+- `defi_events.timestamp`
+- `api_cache.expires_at`
+
+SQL `timestamp` columns remain SQL timestamps:
+
+- `wallet_profiles.first_seen`
+- `wallet_profiles.last_seen`
+- `pool_snapshots.snapshot_time`
+- `performance_metrics.recorded_at`
+- `event_templates.collected_at`
+- `pattern_shape_embeddings.updated_at`
+
+If you need a shorter or longer historical window, override `--history-hours` explicitly.
+
 ## Profiles
 
 Built-in profiles live in [profiles.lua](./profiles.lua):
 
-- `tiny`: fast local smoke tests
-- `demo`: moderate local/demo dataset
-- `target`: closer to a realistic benchmark target
-- `large`: heavier stress profile
+- `tiny`: smallest row counts, but still a 30-day history by default
+- `demo`: moderate local/demo dataset with the same 30-day history default
+- `target`: closer to a realistic benchmark target with the same 30-day history default
+- `large`: heavier stress profile with the same 30-day history default
 
 CLI flags override the selected profile. Use:
 
@@ -142,6 +171,16 @@ sysbench sysbench_dex_loadgen/prepare_full.lua --profile=tiny --dry-run=true run
 ```
 
 to inspect the resolved configuration before writing data.
+
+For quick local checks, common overrides are:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --profile=tiny \
+  --history-hours=6 \
+  --dry-run=true \
+  run
+```
 
 ## Operator Notes
 

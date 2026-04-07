@@ -10,7 +10,7 @@ local option_definitions = {
   ["swap-count"] = {"Historical swap row target", 50000},
   ["wallet-count"] = {"Wallet profile row target", 5000},
   ["event-count"] = {"DeFi event row target", 1000},
-  ["history-hours"] = {"Historical time window in hours", 24},
+  ["history-hours"] = {"Historical time window in hours", 720},
   ["candle-interval-min"] = {"Candle interval in minutes", 5},
   ["seed"] = {"Fixed random seed", 0},
   ["dry-run"] = {"Print resolved config only", false},
@@ -29,6 +29,11 @@ local option_definitions = {
   ["bot-wallet-ratio"] = {"Bot wallet ratio", 0.08},
   ["event-rate"] = {"Derived event rate", 0.05},
   ["spike-probability"] = {"Volatility spike probability", 0.02},
+  ["write-ratio"] = {"Write ratio percentage 0-100", 70},
+  ["read-pool-detail-weight"] = {"Pool detail read weight", 40},
+  ["read-aggregation-weight"] = {"Aggregation read weight", 30},
+  ["read-trending-weight"] = {"Trending read weight", 30},
+  ["read-trending-mode"] = {"Trending query mode: light|heavy", "light"},
 }
 
 local positive_only_options = {
@@ -200,6 +205,10 @@ function M.resolve()
     end
   end
 
+  if has_cli_override("read-trending-mode") then
+    cfg.read_trending_mode = tostring(read_option("read-trending-mode"))
+  end
+
   return cfg
 end
 
@@ -228,6 +237,14 @@ function M.validate(cfg)
     allowed_token_embedding_modes[cfg.token_embedding_mode],
     "token-embedding-mode must be synthetic, provider, or off"
   )
+
+  assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")
+
+  local allowed_trending_modes = {
+    light = true,
+    heavy = true,
+  }
+  assert(allowed_trending_modes[cfg.read_trending_mode], "read-trending-mode must be light or heavy")
 end
 
 function M.print_summary(cfg)

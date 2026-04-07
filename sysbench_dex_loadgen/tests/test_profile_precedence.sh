@@ -10,7 +10,7 @@ output="$(sysbench sysbench_dex_loadgen/prepare_full.lua \
 grep -q "profile: tiny" <<<"$output"
 grep -q "pool_count: 48" <<<"$output"
 grep -q "swap_count: 20000" <<<"$output"
-grep -q "history_hours: 6" <<<"$output"
+grep -q "history_hours: 720" <<<"$output"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURE_DIR="$ROOT_DIR/tests/fixtures/external_catalog"

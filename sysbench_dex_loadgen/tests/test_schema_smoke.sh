@@ -22,6 +22,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   --schema-mode=auto \
   --schema-only=true \
   --dry-run=false \

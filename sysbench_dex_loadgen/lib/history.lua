@@ -1,6 +1,7 @@
 local random = require("random")
 local reference = require("reference")
 local sql_util = require("sql_util")
+local epoch = require("epoch")
 
 local M = {}
 
@@ -90,7 +91,7 @@ local function build_candles_for_pool(pool, cfg, end_epoch)
 
     candles[#candles + 1] = {
       pool_address = pool.address,
-      timestamp = candle_start,
+      timestamp = epoch.seconds_to_ms(candle_start),
       open = open_price,
       high = high_price,
       low = low_price,
@@ -201,7 +202,7 @@ local function flush_swap_batch(con, batch)
   end
 
   con:query(
-    "INSERT INTO swap_transactions " ..
+    "INSERT IGNORE INTO swap_transactions " ..
       "(signature, timestamp, pool_address, dex, side, base_amount, quote_amount, usd_value, trader_wallet) VALUES " ..
       table.concat(batch, ",")
   )
@@ -269,7 +270,7 @@ function M.seed_swaps(con, pools, cfg)
     local fee_multiplier = 0.997
     local base_amount
     local quote_amount
-    local block_epoch = start_epoch + math.floor(progress * history_span)
+    local block_epoch = epoch.seconds_to_ms(start_epoch + math.floor(progress * history_span))
 
     if side == "buy" then
       quote_amount = usd_value
@@ -422,6 +423,7 @@ function M.build_live_state(cfg, thread_id, con)
     wallet_picker = random.build_weighted_picker(wallets, function(wallet)
       return wallet.activity_weight
     end),
+    session_id = string.format("%08x", math.floor(os.time() * 1000 + os.clock() * 1000000) % 0xFFFFFFFF),
     thread_id = thread_id or 0,
     tx_counter = 0,
     candle_counter = 0,
@@ -452,7 +454,7 @@ function M.append_recent_swaps(con, cfg, state)
     local fee_multiplier = 0.997
     local base_amount
     local quote_amount
-    local block_epoch = now - state.rng:integer(0, math.max(1, (cfg.candle_interval_min * 60) - 1))
+    local block_epoch = epoch.seconds_to_ms(now - state.rng:integer(0, math.max(1, (cfg.candle_interval_min * 60) - 1)))
 
     if side == "buy" then
       quote_amount = usd_value
@@ -465,7 +467,7 @@ function M.append_recent_swaps(con, cfg, state)
     state.tx_counter = state.tx_counter + 1
     batch[#batch + 1] = string.format(
       "(%s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
-      sql_quote(string.format("live_t%02d_%d_%08d", state.thread_id, now, state.tx_counter)),
+      sql_quote(string.format("live_%s_t%02d_%d_%08d", state.session_id, state.thread_id, now, state.tx_counter)),
       block_epoch,
       sql_quote(pool.address),
       sql_quote(pool.dex or reference.dex_names[1]),
@@ -485,6 +487,7 @@ function M.append_recent_candles(con, cfg, state)
   local interval_seconds = math.max(60, cfg.candle_interval_min * 60)
   local candle_epoch = os.time()
   local candle_start_epoch = candle_epoch - (candle_epoch % interval_seconds)
+  local candle_start_epoch_ms = epoch.seconds_to_ms(candle_start_epoch)
   local pools = sample_unique_pools(state, state.candle_batch_size)
   local values = {}
   local addresses = {}
@@ -502,7 +505,7 @@ function M.append_recent_candles(con, cfg, state)
     values[#values + 1] = string.format(
       "(%s, %d, %.10f, %.10f, %.10f, %.10f, %.2f)",
       sql_quote(pool.address),
-      candle_start_epoch,
+      candle_start_epoch_ms,
       open_price,
       high_price,
       low_price,
@@ -517,7 +520,7 @@ function M.append_recent_candles(con, cfg, state)
   end
 
   con:query(
-    "DELETE FROM price_history WHERE timestamp = " .. tostring(candle_start_epoch) ..
+    "DELETE FROM price_history WHERE timestamp = " .. tostring(candle_start_epoch_ms) ..
       " AND pool_address IN (" .. table.concat(addresses, ",") .. ")"
   )
 

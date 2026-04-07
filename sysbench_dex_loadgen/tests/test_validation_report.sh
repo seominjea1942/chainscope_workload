@@ -21,6 +21,7 @@ output="$(sysbench sysbench_dex_loadgen/prepare_full.lua \
   --mysql-password="$PASS" \
   --mysql-db="$DB" \
   --profile=tiny \
+  --history-hours=6 \
   run)"
 
 grep -q "Validation Summary" <<<"$output"
