@@ -243,3 +243,22 @@ CREATE TABLE IF NOT EXISTS api_cache (
   PRIMARY KEY (`cache_key`),
   KEY `idx_expires` (`expires_at`)
 );
+
+CREATE TABLE IF NOT EXISTS prepare_runs (
+  `run_id` varchar(64) NOT NULL,
+  `phase` varchar(32) NOT NULL,
+  `profile` varchar(32) NOT NULL,
+  `shard_count` int NOT NULL,
+  `config_json` json NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`)
+);
+
+CREATE TABLE IF NOT EXISTS prepare_shard_progress (
+  `run_id` varchar(64) NOT NULL,
+  `shard_id` int NOT NULL,
+  `phase` varchar(32) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`, `shard_id`, `phase`)
+);
