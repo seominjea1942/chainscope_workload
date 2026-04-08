@@ -1,0 +1,91 @@
+local random = require("random")
+local reference = require("reference")
+
+local M = {}
+
+local BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+local SYMBOL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+local function stable_hash(text)
+  local hash = 0
+  for index = 1, #text do
+    hash = (hash * 131 + text:byte(index)) % 2147483647
+  end
+  return hash
+end
+
+local function base58_address(namespace, index, salt)
+  local key
+  if salt == nil or salt == "" then
+    key = string.format("%s:%s", namespace, tostring(index))
+  else
+    key = string.format("%s:%s:%s", namespace, tostring(index), tostring(salt))
+  end
+
+  local seed = stable_hash(key)
+  local rng = random.new(math.max(seed, 1))
+  local length = 32 + ((seed + (tonumber(index) or 0) * 7) % 13)
+  local chars = {}
+
+  for position = 1, length do
+    local alphabet_index = rng:integer(1, #BASE58_ALPHABET)
+    chars[position] = BASE58_ALPHABET:sub(alphabet_index, alphabet_index)
+  end
+
+  return table.concat(chars)
+end
+
+function M.token_address(index)
+  return base58_address("token", index)
+end
+
+function M.pool_address(index)
+  return base58_address("pool", index)
+end
+
+function M.wallet_address(index, salt)
+  return base58_address("wallet", index, salt)
+end
+
+function M.transaction_signature(namespace, salt)
+  local key = string.format("tx:%s:%s", tostring(namespace or "tx"), tostring(salt or ""))
+  local seed = stable_hash(key)
+  local rng = random.new(math.max(seed, 1))
+  local length = 64 + (seed % 33)
+  local chars = {}
+
+  for position = 1, length do
+    local alphabet_index = rng:integer(1, #BASE58_ALPHABET)
+    chars[position] = BASE58_ALPHABET:sub(alphabet_index, alphabet_index)
+  end
+
+  return table.concat(chars)
+end
+
+function M.token_profile(index)
+  local identities = reference.synthetic_token_identities
+  local ordinal = math.max(1, tonumber(index) or 1)
+  local identity = identities[((ordinal - 1) % #identities) + 1]
+  local cycle = math.floor((ordinal - 1) / #identities)
+  local symbol = identity.symbol
+
+  if cycle > 0 then
+    local cycle_index = (cycle * #identities) + ordinal
+    local suffix = {}
+    local value = cycle_index
+    for position = 3, 1, -1 do
+      local alphabet_index = (value % #SYMBOL_ALPHABET) + 1
+      suffix[position] = SYMBOL_ALPHABET:sub(alphabet_index, alphabet_index)
+      value = math.floor(value / #SYMBOL_ALPHABET)
+    end
+    symbol = string.upper(identity.symbol:sub(1, 3)) .. table.concat(suffix)
+  end
+
+  return {
+    name = identity.name,
+    symbol = symbol,
+    category = identity.category,
+  }
+end
+
+return M

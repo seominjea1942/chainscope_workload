@@ -35,6 +35,9 @@ SELECT COUNT(*) > 0 FROM wallet_profiles WHERE buy_count IS NOT NULL;
 SELECT COUNT(*) > 0 FROM wallet_profiles WHERE sell_count IS NOT NULL;
 SELECT COUNT(*) > 0 FROM wallet_profiles WHERE pools_traded IS NOT NULL;
 SELECT COUNT(*) > 0 FROM wallet_profiles WHERE avg_trade_size IS NOT NULL;
+SELECT COUNT(*) > 0
+FROM wallet_profiles
+WHERE address REGEXP '^[1-9A-HJ-NP-Za-km-z]{32,44}$';
 SELECT COUNT(*) > 0 FROM pool_stats_live;
 SELECT COUNT(*) > 0 FROM defi_events;
 SELECT COUNT(*) > 0
@@ -76,3 +79,4 @@ test "${results[10]}" = "1"
 test "${results[11]}" = "1"
 test "${results[12]}" = "1"
 test "${results[13]}" = "1"
+test "${results[14]}" = "1"

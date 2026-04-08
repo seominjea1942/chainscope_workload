@@ -1,4 +1,6 @@
 local reference = require("reference")
+local synthetic_identity = require("synthetic_identity")
+local trade_shape = require("trade_shape")
 
 local M = {}
 
@@ -49,23 +51,18 @@ local function tier_for_index(index, total)
   return "tail"
 end
 
-local function make_token_address(index)
-  return string.format("tok_%05d", index)
-end
-
-local function make_pool_address(index)
-  return string.format("pool_%05d", index)
-end
-
 local function token_category(token)
+  if token.category and token.category ~= "" then
+    return token.category
+  end
   if token.is_quote == 1 then
     return "quote"
   end
   if token.tier == "head" then
-    return "bluechip"
+    return "defi"
   end
   if token.tier == "mid" then
-    return "community"
+    return "infrastructure"
   end
   return "meme"
 end
@@ -82,6 +79,7 @@ local function build_static_tokens()
 
   for _, asset in ipairs(reference.quote_assets) do
     tokens[#tokens + 1] = {
+      address = asset.address,
       symbol = asset.symbol,
       name = asset.name,
       tier = asset.tier,
@@ -92,6 +90,7 @@ local function build_static_tokens()
 
   for _, asset in ipairs(reference.named_assets) do
     tokens[#tokens + 1] = {
+      address = asset.address,
       symbol = asset.symbol,
       name = asset.name,
       tier = asset.tier,
@@ -131,8 +130,7 @@ local function normalize_imported_tokens(imported_tokens)
 end
 
 local function build_synthetic_token(index, total)
-  local prefix = reference.synthetic_prefixes[((index - 1) % #reference.synthetic_prefixes) + 1]
-  local suffix = reference.synthetic_suffixes[(((index - 1) * 3) % #reference.synthetic_suffixes) + 1]
+  local profile = synthetic_identity.token_profile(index)
   local tier = tier_for_index(index, total)
   local base_price
 
@@ -145,8 +143,9 @@ local function build_synthetic_token(index, total)
   end
 
   return {
-    symbol = string.format("%s%02d", string.upper(prefix:sub(1, 3)), index % 100),
-    name = string.format("%s %s", prefix, suffix),
+    symbol = profile.symbol,
+    name = profile.name,
+    category = profile.category,
     tier = tier,
     price_seed_usd = base_price,
     is_quote = 0,
@@ -163,23 +162,28 @@ local function finalize_token_records(raw_tokens, cfg, imported_tokens)
   end
 
   local target_count = imported_tokens and math.max(cfg.token_count, #imported_tokens) or cfg.token_count
-  local synthetic_index = 1
+  local synthetic_address_index = 1
+  local synthetic_token_index = 1
 
   while #tokens < target_count do
     local index = #tokens + 1
     local template = raw_tokens[index]
     if not template then
-      template = build_synthetic_token(index, target_count)
+      template = build_synthetic_token(synthetic_token_index, target_count)
+      synthetic_token_index = synthetic_token_index + 1
     end
 
     local age_hours = 72 + (index * 13 % 720)
-    local address = make_token_address(synthetic_index)
-    while used_addresses[address] do
-      synthetic_index = synthetic_index + 1
-      address = make_token_address(synthetic_index)
+    local address = template.address
+    if not address or address == "" then
+      address = synthetic_identity.token_address(synthetic_address_index)
+      while used_addresses[address] do
+        synthetic_address_index = synthetic_address_index + 1
+        address = synthetic_identity.token_address(synthetic_address_index)
+      end
+      synthetic_address_index = synthetic_address_index + 1
     end
 
-    synthetic_index = synthetic_index + 1
     local token = {
       address = address,
       name = template.name,
@@ -225,12 +229,32 @@ local function split_tokens(tokens)
   return quote_tokens, base_tokens
 end
 
-local function count_split(total, bias)
-  local buys = math.max(0, math.floor(total * bias))
-  return buys, math.max(0, total - buys)
+local function synthetic_variation_seed(cfg)
+  local configured_seed = tonumber(cfg and cfg.seed) or 0
+  if configured_seed > 0 then
+    return configured_seed
+  end
+
+  if cfg and cfg._synthetic_variation_seed == nil then
+    cfg._synthetic_variation_seed = os.time() + math.floor(os.clock() * 1000000)
+  end
+
+  return cfg and cfg._synthetic_variation_seed or (os.time() + math.floor(os.clock() * 1000000))
 end
 
-local function build_pool_record(index, base_token, quote_token, numeric_seed)
+local function count_split(total, bias, salt, cfg)
+  return trade_shape.organic_count_split(total, bias, salt, synthetic_variation_seed(cfg))
+end
+
+local function clamp_imported_price_change(value, min_value, max_value)
+  if value == nil then
+    return nil
+  end
+
+  return clamp(tonumber(value) or 0, min_value, max_value)
+end
+
+local function build_pool_record(index, base_token, quote_token, numeric_seed, cfg)
   local dex_names = reference.dex_names
   local dex = dex_names[((index - 1) % #dex_names) + 1]
   local tier_multiplier
@@ -260,14 +284,15 @@ local function build_pool_record(index, base_token, quote_token, numeric_seed)
   local txn_count_1h = math.max(4, math.floor(txn_count_24h * 0.11))
   local txn_count_5m = math.max(1, math.floor(txn_count_24h * 0.018))
   local buy_bias = clamp(0.50 + (price_change_24h / 200.0), 0.34, 0.72)
-  local txns_24h_buys, txns_24h_sells = count_split(txn_count_24h, buy_bias)
-  local txns_1h_buys, txns_1h_sells = count_split(txn_count_1h, buy_bias)
-  local txns_5m_buys, txns_5m_sells = count_split(txn_count_5m, buy_bias)
+  local seed_key = tostring(numeric_seed or index)
+  local txns_24h_buys, txns_24h_sells = count_split(txn_count_24h, buy_bias, "24h:" .. seed_key, cfg)
+  local txns_1h_buys, txns_1h_sells = count_split(txn_count_1h, buy_bias, "1h:" .. seed_key, cfg)
+  local txns_5m_buys, txns_5m_sells = count_split(txn_count_5m, buy_bias, "5m:" .. seed_key, cfg)
   local market_cap = math.floor(base_token.price_seed_usd * (base_token.tier == "head" and 20000000 or base_token.tier == "mid" and 6000000 or 900000))
   local fdv = math.floor(market_cap * (1.05 + ((index % 7) * 0.05)))
 
   return {
-    address = make_pool_address(index),
+    address = synthetic_identity.pool_address(index),
     dex = dex,
     token_base_symbol = base_token.symbol,
     token_base_address = base_token.address,
@@ -311,20 +336,20 @@ local function build_pools(tokens, cfg)
   for index = 1, cfg.pool_count do
     local base_token = base_tokens[((index - 1) % #base_tokens) + 1]
     local quote_token = quote_tokens[(((index - 1) * 5) % #quote_tokens) + 1]
-    pools[#pools + 1] = build_pool_record(index, base_token, quote_token, index)
+    pools[#pools + 1] = build_pool_record(index, base_token, quote_token, index, cfg)
   end
 
   return pools
 end
 
-local function normalize_imported_pools(imported_pools, token_by_address)
+local function normalize_imported_pools(imported_pools, token_by_address, cfg)
   local pools = {}
 
   for _, pool in ipairs(imported_pools or {}) do
     local base_token = token_by_address[pool.token_base_address] or {symbol = "BASE", price_seed_usd = 1.0, tier = "mid"}
     local quote_token = token_by_address[pool.token_quote_address] or {symbol = "QUOTE", price_seed_usd = 1.0, tier = "head"}
     local numeric_seed = tonumber(pool.numeric_seed) or tonumber(tostring(pool.address):match("(%d+)$")) or (#pools + 1)
-    local record = build_pool_record(#pools + 1, base_token, quote_token, numeric_seed)
+    local record = build_pool_record(#pools + 1, base_token, quote_token, numeric_seed, cfg)
     local snapshot_at = db_datetime_from_snapshot(pool.snapshot_at)
 
     record.address = pool.address
@@ -344,10 +369,10 @@ local function normalize_imported_pools(imported_pools, token_by_address)
     record.pool_created_at = db_datetime_from_snapshot(pool.pool_created_at or pool.pair_created_at or snapshot_at)
     record.last_updated = snapshot_at
     record.pool_type = pool.pool_type or "AMM"
-    record.price_change_24h = tonumber(pool.price_change_24h) or record.price_change_24h
-    record.price_change_6h = tonumber(pool.price_change_6h) or clamp(record.price_change_24h * 0.56, -30, 110)
-    record.price_change_1h = tonumber(pool.price_change_1h) or clamp(record.price_change_24h * 0.18, -14, 35)
-    record.price_change_5m = tonumber(pool.price_change_5m) or clamp(record.price_change_1h * 0.22, -6, 10)
+    record.price_change_24h = clamp_imported_price_change(pool.price_change_24h, -95.0, 350.0) or record.price_change_24h
+    record.price_change_6h = clamp_imported_price_change(pool.price_change_6h, -70.0, 180.0) or clamp(record.price_change_24h * 0.56, -30, 110)
+    record.price_change_1h = clamp_imported_price_change(pool.price_change_1h, -35.0, 90.0) or clamp(record.price_change_24h * 0.18, -14, 35)
+    record.price_change_5m = clamp_imported_price_change(pool.price_change_5m, -12.0, 25.0) or clamp(record.price_change_1h * 0.22, -6, 10)
     record.txns_24h_buys = tonumber(pool.txns_24h_buys) or tonumber(pool.txns_24h_buy_count) or record.txns_24h_buys
     record.txns_24h_sells = tonumber(pool.txns_24h_sells) or tonumber(pool.txns_24h_sell_count) or record.txns_24h_sells
     record.txns_1h_buys = tonumber(pool.txns_1h_buys) or record.txns_1h_buys
@@ -389,14 +414,14 @@ local function build_merged_pools(tokens, cfg, imported_pools)
   while #pools < target_count do
     local base_token = base_tokens[((synthetic_index - 1) % #base_tokens) + 1]
     local quote_token = quote_tokens[(((synthetic_index - 1) * 5) % #quote_tokens) + 1]
-    local address = make_pool_address(synthetic_index)
+    local address = synthetic_identity.pool_address(synthetic_index)
 
     while used_addresses[address] do
       synthetic_index = synthetic_index + 1
-      address = make_pool_address(synthetic_index)
+      address = synthetic_identity.pool_address(synthetic_index)
     end
 
-    local pool = build_pool_record(synthetic_index, base_token, quote_token, synthetic_index)
+    local pool = build_pool_record(synthetic_index, base_token, quote_token, synthetic_index, cfg)
     pool.address = address
     pools[#pools + 1] = pool
     used_addresses[address] = true
@@ -467,7 +492,7 @@ function M.build(imported_catalog, cfg)
   local imported_tokens = imported_catalog and normalize_imported_tokens(imported_catalog.tokens) or nil
   local tokens = finalize_token_records(raw_tokens, cfg, imported_tokens)
   local token_by_address = build_token_index(tokens)
-  local imported_pools = imported_catalog and normalize_imported_pools(imported_catalog.pools, token_by_address) or nil
+  local imported_pools = imported_catalog and normalize_imported_pools(imported_catalog.pools, token_by_address, cfg) or nil
   local pools = build_merged_pools(tokens, cfg, imported_pools)
   local pool_tiers = assign_pool_metadata(pools, cfg)
 

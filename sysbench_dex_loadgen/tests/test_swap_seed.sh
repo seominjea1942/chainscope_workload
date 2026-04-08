@@ -39,6 +39,9 @@ WHERE signature IS NOT NULL AND dex IS NOT NULL AND base_amount IS NOT NULL AND 
 SELECT COUNT(*) > 0
 FROM swap_transactions
 WHERE timestamp >= 1000000000000;
+SELECT COUNT(*) > 0
+FROM swap_transactions
+WHERE trader_wallet REGEXP '^[1-9A-HJ-NP-Za-km-z]{32,44}$';
 SQL
 ))
 
@@ -46,3 +49,4 @@ test "${results[0]}" = "1"
 test "${results[1]}" = "1"
 test "${results[2]}" = "1"
 test "${results[3]}" = "1"
+test "${results[4]}" = "1"

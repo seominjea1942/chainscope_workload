@@ -111,31 +111,32 @@ local function build_swap_description(event_type, row, ordinal)
   local amount = format_usd(row.usd_value)
   local wallet = short_wallet(row.trader_wallet)
   local side = tostring(row.side or "swap")
+  local side_label = side == "buy" and "buy-side" or side == "sell" and "sell-side" or "swap"
   local templates = {
     swap = {
-      "Swap flow on %s via %s: %s wallet rotated %s for %s.",
-      "Trading pulse on %s at %s: %s side %s for %s.",
-      "Orderflow update for %s on %s: %s wallet printed a %s around %s.",
+      "%s flow on %s via %s from %s worth %s.",
+      "%s trade on %s via %s from %s, notional %s.",
+      "%s order on %s through %s from %s worth %s.",
     },
     large_trade = {
-      "Large %s on %s via %s from %s for %s.",
-      "Block-sized %s crossed %s on %s: %s moved %s.",
-      "Heavy %s interest on %s (%s) with %s notional from %s.",
+      "Large %s order on %s via %s from %s worth %s.",
+      "High-value %s on %s via %s from %s for %s.",
+      "%s size moved on %s via %s from %s worth %s.",
     },
     whale = {
-      "Whale alert: %s wallet hit %s on %s for %s.",
-      "Whale-sized %s through %s on %s from %s worth %s.",
-      "Big-wallet move on %s via %s: %s pushed %s for %s.",
+      "Whale alert: %s on %s via %s from %s worth %s.",
+      "Whale flow %s on %s via %s from %s worth %s.",
+      "Large wallet trade %s on %s via %s from %s worth %s.",
     },
     smart_money = {
-      "Smart money tracked on %s via %s: %s executed %s for %s.",
-      "Signal wallet %s rotated through %s on %s for %s.",
-      "Smart flow on %s (%s): %s wallet placed a %s near %s.",
+      "Smart money %s on %s via %s from %s worth %s.",
+      "Tracked wallet flow %s on %s via %s from %s worth %s.",
+      "Signal wallet trade %s on %s via %s from %s worth %s.",
     },
   }
   local choices = templates[event_type] or templates.swap
   local template = choices[((ordinal - 1) % #choices) + 1]
-  return string.format(template, side, pair, row.dex or "unknown", wallet, amount)
+  return string.format(template, side_label, pair, row.dex or "unknown", wallet, amount)
 end
 
 local function build_pool_description(event_type, row, ordinal)
@@ -146,9 +147,9 @@ local function build_pool_description(event_type, row, ordinal)
 
   if event_type == "new_pool" then
     local templates = {
-      "New pool watch: %s launched on %s with starting liquidity near %s.",
-      "Fresh listing detected on %s: %s opened with roughly %s in liquidity.",
-      "New pool momentum for %s via %s, opening around %s of liquidity.",
+      "New pool: %s launched on %s with about %s liquidity.",
+      "Fresh listing on %s: %s opened near %s liquidity.",
+      "%s went live on %s with roughly %s liquidity.",
     }
     local template = templates[((ordinal - 1) % #templates) + 1]
     return string.format(template, pair, dex, format_usd(liquidity))
@@ -156,18 +157,18 @@ local function build_pool_description(event_type, row, ordinal)
 
   if event_type == "liquidity_add" then
     local templates = {
-      "Liquidity add on %s via %s, depth expanded by about %s.",
-      "Pool depth increased on %s (%s) with roughly %s added.",
-      "Fresh liquidity arrived for %s on %s, adding close to %s.",
+      "Liquidity add on %s via %s, about %s added.",
+      "Depth increased on %s at %s by roughly %s.",
+      "Pool liquidity rose on %s via %s, near %s added.",
     }
     local template = templates[((ordinal - 1) % #templates) + 1]
     return string.format(template, pair, dex, format_usd(delta))
   end
 
   local templates = {
-    "Liquidity trimmed on %s via %s, about %s pulled from the pool.",
-    "Pool depth softened on %s (%s) with roughly %s removed.",
-    "Liquidity rotation on %s at %s withdrew close to %s.",
+    "Liquidity removal on %s via %s, about %s withdrawn.",
+    "Depth pulled from %s at %s, roughly %s removed.",
+    "Pool liquidity fell on %s via %s, near %s withdrawn.",
   }
   local template = templates[((ordinal - 1) % #templates) + 1]
   return string.format(template, pair, dex, format_usd(delta))

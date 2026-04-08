@@ -1,5 +1,6 @@
 local sql_util = require("sql_util")
 local epoch = require("epoch")
+local synthetic_identity = require("synthetic_identity")
 
 local M = {}
 
@@ -168,17 +169,20 @@ function M.build_event_templates(ctx)
   local rows = {}
 
   local template_specs = {
-    {event_type = "swap", label = "swap activity"},
-    {event_type = "whale", label = "large wallet activity"},
-    {event_type = "liquidity_add", label = "liquidity add"},
-    {event_type = "new_pool", label = "new pool"},
+    {event_type = "swap", label = "Swap alert"},
+    {event_type = "whale", label = "Whale alert"},
+    {event_type = "liquidity_add", label = "Liquidity add"},
+    {event_type = "new_pool", label = "New listing"},
   }
 
   for index, spec in ipairs(template_specs) do
     local pool = pools[((index - 1) % math.max(1, #pools)) + 1]
     local token = pool and tokens[pool.token_base_address] or nil
     local wallet = nil
-    local tx_hash = string.format("template_%s_%s", spec.event_type, pool and pool.address or "global")
+    local tx_hash = synthetic_identity.transaction_signature(
+      "template",
+      string.format("%s:%s:%d", spec.event_type, pool and pool.address or "global", index)
+    )
     for _, swap in ipairs(swaps) do
       if not pool or swap.pool_address == pool.address then
         wallet = swap.trader_wallet
@@ -192,9 +196,10 @@ function M.build_event_templates(ctx)
       token_symbol = pool and pool.token_base_symbol or (token and token.symbol) or "UNKNOWN",
       token_logo_url = token and token.logo_url or nil,
       description_template = string.format(
-        "%s observed on %s",
+        "%s for %s on %s",
         spec.label,
-        pool and string.format("%s %s", pool.dex or "unknown", pool.token_base_symbol or "pair") or "the market"
+        pool and (pool.token_base_symbol or "pair") or "the market",
+        pool and (pool.dex or "unknown") or "the market"
       ),
       wallet_address = wallet,
       amount_usd = pool and tonumber(pool.volume_24h) or 0,

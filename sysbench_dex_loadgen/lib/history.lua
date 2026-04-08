@@ -1,5 +1,6 @@
 local random = require("random")
 local reference = require("reference")
+local synthetic_identity = require("synthetic_identity")
 local sql_util = require("sql_util")
 local epoch = require("epoch")
 local sharding = require("sharding")
@@ -146,8 +147,50 @@ local function flush_batch(con, batch)
   )
 end
 
-local function make_wallet_address(index)
-  return string.format("wallet_%06d", index)
+local function synthetic_variation_seed(cfg)
+  local configured_seed = tonumber(cfg.seed) or 0
+  if configured_seed > 0 then
+    return configured_seed
+  end
+
+  if cfg._synthetic_variation_seed == nil then
+    cfg._synthetic_variation_seed = os.time() + math.floor(os.clock() * 1000000)
+  end
+
+  return cfg._synthetic_variation_seed
+end
+
+local function wallet_identity_salt(cfg)
+  return string.format("wallet:%s", tostring(synthetic_variation_seed(cfg)))
+end
+
+local function make_wallet_address(index, cfg)
+  return synthetic_identity.wallet_address(index, wallet_identity_salt(cfg))
+end
+
+local function wallet_buy_bias(persona, index, cfg)
+  local base_bias = 0.50
+  if persona == "whale" then
+    base_bias = 0.57
+  elseif persona == "smart_money" then
+    base_bias = 0.60
+  elseif persona == "active_trader" then
+    base_bias = 0.53
+  elseif persona == "bot" then
+    base_bias = 0.49
+  end
+
+  local jitter_seed = stable_hash(string.format("%s:%d:%s", wallet_identity_salt(cfg), index, persona))
+  local jitter_rng = random.new(math.max(jitter_seed, 1))
+  return clamp(base_bias + ((jitter_rng:uniform() - 0.5) * 0.18), 0.18, 0.82)
+end
+
+local function pick_trade_side(rng, wallet, pool, progress)
+  local pool_bias = clamp((tonumber(pool.price_change_24h) or 0) / 260.0, -0.16, 0.16)
+  local recency_bias = clamp((tonumber(progress) or 0.5) - 0.5, -0.08, 0.08)
+  local noise = (rng:uniform() - 0.5) * 0.10
+  local buy_threshold = clamp((tonumber(wallet.buy_bias) or 0.5) + pool_bias + recency_bias + noise, 0.08, 0.92)
+  return rng:uniform() < buy_threshold and "buy" or "sell"
 end
 
 local function build_wallets(cfg)
@@ -187,10 +230,11 @@ local function build_wallets(cfg)
     end
 
     wallets[#wallets + 1] = {
-      address = make_wallet_address(index),
+      address = make_wallet_address(index, cfg),
       persona = persona,
       activity_weight = activity_weight,
       size_multiplier = size_multiplier,
+      buy_bias = wallet_buy_bias(persona, index, cfg),
     }
   end
 
@@ -290,8 +334,10 @@ end
 
 local function make_swap_signature(cfg, index)
   local shard_id = tonumber(cfg.shard_id) or 0
-  local run_hash = stable_hash(effective_run_id(cfg))
-  return string.format("swap_r%08x_s%03d_i%08d", run_hash, shard_id, index)
+  return synthetic_identity.transaction_signature(
+    "swap",
+    string.format("%s:%d:%d", effective_run_id(cfg), shard_id, index)
+  )
 end
 
 function M.seed_price_history(con, pools, cfg)
@@ -359,8 +405,8 @@ function M.seed_swaps(con, pools, cfg)
   for index = 1, target_swaps do
     local pool = pool_picker(rng)
     local wallet = wallet_coverage_sequence[index] or wallet_picker(rng)
-    local side = rng:uniform() < 0.5 and "buy" or "sell"
     local progress = rng:uniform()
+    local side = pick_trade_side(rng, wallet, pool, progress)
     local candle_index = math.max(1, math.min(total_candles, math.floor(progress * math.max(1, total_candles - 1)) + 1))
     local price_usd = price_shape(pool, progress, candle_index)
     local usd_value = sample_trade_usd_value(rng, wallet, pool)
@@ -423,7 +469,7 @@ local function build_live_pools(cfg)
     local dex = reference.dex_names[((index - 1) % #reference.dex_names) + 1]
 
     pools[#pools + 1] = {
-      address = string.format("pool_%05d", index),
+      address = synthetic_identity.pool_address(index),
       dex = dex,
       price_usd = math.max(0.000001, 0.25 + (((index * 7) % 31) * 0.17)),
       liquidity_usd = liquidity_usd,
@@ -431,6 +477,7 @@ local function build_live_pools(cfg)
       price_change_24h = clamp((((index * 13) % 31) - 15) * (0.9 + heat_base), -45, 180),
       heat_score = clamp(heat_base + (((index * 5) % 11) * 0.035), 0.18, 1.45),
       volatility_hint = clamp(0.18 + (((index * 9) % 15) * 0.035), 0.18, 0.95),
+      numeric_seed = index,
     }
   end
 
@@ -555,8 +602,8 @@ function M.append_recent_swaps(con, cfg, state)
   for _ = 1, state.swap_batch_size do
     local pool = state.pool_picker(state.rng)
     local wallet = state.wallet_picker(state.rng)
-    local side = state.rng:uniform() < 0.5 and "buy" or "sell"
     local progress = recent_progress(state.rng)
+    local side = pick_trade_side(state.rng, wallet, pool, progress)
     local price_usd = price_shape(pool, progress, state.tx_counter + 1)
     local usd_value = sample_trade_usd_value(state.rng, wallet, pool)
     local fee_multiplier = 0.997
@@ -574,10 +621,14 @@ function M.append_recent_swaps(con, cfg, state)
 
     state.tx_counter = state.tx_counter + 1
     local generation_key = string.format("live:%s:%d:%d", state.session_id, state.thread_id, state.tx_counter)
+    local signature = synthetic_identity.transaction_signature(
+      "live",
+      string.format("%s:%d:%d:%d", state.session_id, state.thread_id, now, state.tx_counter)
+    )
     batch[#batch + 1] = string.format(
       "(%s, %s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
       sql_quote(generation_key),
-      sql_quote(string.format("live_%s_t%02d_%d_%08d", state.session_id, state.thread_id, now, state.tx_counter)),
+      sql_quote(signature),
       block_epoch,
       sql_quote(pool.address),
       sql_quote(pool.dex or reference.dex_names[1]),
