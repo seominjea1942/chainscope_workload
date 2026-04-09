@@ -42,6 +42,12 @@ WHERE timestamp >= 1000000000000;
 SELECT COUNT(*) > 0
 FROM swap_transactions
 WHERE trader_wallet REGEXP '^[1-9A-HJ-NP-Za-km-z]{32,44}$';
+SELECT COUNT(*) = 0
+FROM swap_transactions
+WHERE base_amount <= 0 OR quote_amount <= 0;
+SELECT COUNT(*) = 0
+FROM pools
+WHERE price_usd <= 0 OR price_usd > 500;
 SQL
 ))
 
@@ -50,3 +56,5 @@ test "${results[1]}" = "1"
 test "${results[2]}" = "1"
 test "${results[3]}" = "1"
 test "${results[4]}" = "1"
+test "${results[5]}" = "1"
+test "${results[6]}" = "1"

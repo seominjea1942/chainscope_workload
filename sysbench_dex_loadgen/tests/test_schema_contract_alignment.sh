@@ -40,6 +40,10 @@ SELECT COUNT(*) > 0 FROM information_schema.columns
 WHERE table_schema = DATABASE() AND table_name = 'pattern_embeddings' AND column_name = 'embedding';
 SELECT COUNT(*) > 0 FROM information_schema.columns
 WHERE table_schema = DATABASE() AND table_name = 'pattern_shape_embeddings' AND column_name = 'embedding';
+SELECT COUNT(*) > 0 FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'swap_transactions' AND column_name = 'created_at';
+SELECT COUNT(*) > 0 FROM information_schema.statistics
+WHERE table_schema = DATABASE() AND table_name = 'swap_transactions' AND index_name = 'idx_created_at' AND column_name = 'created_at';
 SQL
 ))
 
@@ -49,3 +53,5 @@ test "${results[2]}" = "1"
 test "${results[3]}" = "1"
 test "${results[4]}" = "1"
 test "${results[5]}" = "1"
+test "${results[6]}" = "1"
+test "${results[7]}" = "1"
