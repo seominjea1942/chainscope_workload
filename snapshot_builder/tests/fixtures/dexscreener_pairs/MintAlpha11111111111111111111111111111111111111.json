@@ -1,0 +1,29 @@
+[
+  {
+    "chainId": "solana",
+    "dexId": "raydium",
+    "pairAddress": "pair-alpha-gamma",
+    "baseToken": {
+      "address": "MintAlpha11111111111111111111111111111111111111",
+      "symbol": "ALPHA",
+      "name": "Alpha Token"
+    },
+    "quoteToken": {
+      "address": "MintGamma1111111111111111111111111111111111111",
+      "symbol": "GAMMA",
+      "name": "Gamma Token"
+    },
+    "priceUsd": "3.40",
+    "fdv": "4600000",
+    "liquidity": {
+      "usd": "4000"
+    },
+    "volume": {
+      "h24": "1500"
+    },
+    "labels": [
+      "frontier"
+    ],
+    "pairCreatedAt": 1704412800000
+  }
+]

@@ -38,16 +38,12 @@ More detail for every command and important flag is in [docs/command-reference.m
 
 ## Current Checkout Notes
 
-The code currently assumes a few optional files that are not committed in this checkout:
+The default `snapshot_builder/config/seeds.json` is still intentionally not committed
+in this checkout, so pass `--seed-config` explicitly when using
+`snapshot_builder/build_snapshot.py`.
 
-- `snapshot_builder/config/seeds.json`
-- `snapshot_builder/tests/fixtures/...`
-
-That means:
-
-- pass `--seed-config` explicitly when using `snapshot_builder/build_snapshot.py`
-- provide your own fixture paths if you want a fully offline fixture-backed snapshot run
-- otherwise use live upstream APIs
+Fixture-backed offline validation data now ships in
+`snapshot_builder/tests/fixtures/`.
 
 ## Minimal Snapshot Workflow
 
@@ -167,6 +163,50 @@ When `--catalog-path` is present:
 - imported tokens and pools are preserved
 - `--token-count` and `--pool-count` become minimum targets instead of hard caps
 - synthetic rows are added only when the imported catalog is smaller than the configured minimum
+
+## Scalable Prepare Workflow
+
+For larger demo and benchmark datasets, `prepare_full.lua` now supports a
+multi-phase workflow:
+
+- `phase=bootstrap`: create schema, build the expanded token and pool universe,
+  and seed the shared static tables
+- `phase=shard-prepare`: run one shard writer against a shared target database
+  for history, swaps, and other shard-owned dynamic data
+- `phase=materialize`: build global derived tables after all shard writers
+  finish
+
+Example validation bootstrap using the `validation` profile:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=bootstrap \
+  --token-count=5000 \
+  --pool-count=8000 \
+  --schema-mode=portable \
+  run
+```
+
+Example shard prepare against the same target database:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=shard-prepare \
+  --run-id=demo-run \
+  --shard-count=2 \
+  --shard-id=0 \
+  run
+```
 
 ## Common Validation Commands
 

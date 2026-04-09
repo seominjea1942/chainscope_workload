@@ -13,6 +13,8 @@ local catalog = require("catalog")
 local db_snapshot = require("db_snapshot")
 local derive = require("derive")
 local history = require("history")
+local materialize = require("materialize")
+local prepare_state = require("prepare_state")
 local schema = require("schema")
 local auxiliary = require("auxiliary")
 local validator = require("validate")
@@ -20,22 +22,26 @@ local vector_tables = require("vector_tables")
 
 sysbench.cmdline.options = config.prepare_options()
 
-local function cmd_run()
-  local cfg = config.resolve()
-  config.validate(cfg)
-  if cfg.dry_run then
-    config.print_summary(cfg)
-    return
+local function phase_flag_present_in_argv()
+  local cmdline = sysbench and sysbench.cmdline
+  local argv = cmdline and cmdline.argv
+  if type(argv) ~= "table" then
+    return false
   end
 
-  local drv = sysbench.sql.driver()
-  local con = drv:connect()
-
-  schema.create_all(con, root, cfg)
-  if cfg.schema_only then
-    return
+  local index = 0
+  while argv[index] ~= nil do
+    local arg = tostring(argv[index])
+    if arg == "--phase" or arg:match("^%-%-phase=") then
+      return true
+    end
+    index = index + 1
   end
 
+  return false
+end
+
+local function run_legacy_prepare(con, cfg)
   local seeded = catalog.seed(con, cfg)
   local price_history_count = history.seed_price_history(con, seeded.pools, cfg)
   local swap_count = history.seed_swaps(con, seeded.pools, cfg)
@@ -65,6 +71,114 @@ local function cmd_run()
     vector_counts.pattern_shape_embeddings or 0,
     auxiliary_counts.pool_snapshots or 0
   ))
+end
+
+local function run_bootstrap_only(con, cfg)
+  local seeded = catalog.seed(con, cfg)
+  local vector_counts = vector_tables.seed_static(con, seeded)
+  print(string.format(
+    "Bootstrap complete: tokens=%d pools=%d token_safety=%d pattern_embeddings=%d",
+    #seeded.tokens,
+    #seeded.pools,
+    #seeded.token_safety,
+    vector_counts.pattern_embeddings or 0
+  ))
+end
+
+local function run_shard_prepare(con, cfg)
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM pools")) or 0) > 0, "pools table is empty; run bootstrap first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run bootstrap first")
+
+  prepare_state.ensure_run(con, cfg, {
+    phase = cfg.phase,
+    run_id = cfg.run_id,
+    shard_count = cfg.shard_count,
+    shard_id = cfg.shard_id,
+    token_count = cfg.token_count,
+    pool_count = cfg.pool_count,
+    hot_pool_count = cfg.hot_pool_count,
+    warm_pool_count = cfg.warm_pool_count,
+  })
+  prepare_state.mark_shard(con, cfg, "running")
+
+  local pools = history.load_pools_for_prepare(con, cfg)
+  local price_history_count = history.seed_price_history(con, pools, cfg)
+  local swap_count = history.seed_swaps(con, pools, cfg)
+
+  prepare_state.mark_shard(con, cfg, "completed")
+  print(string.format(
+    "Shard prepare complete: run_id=%s shard=%d/%d pools=%d price_history=%d swaps=%d",
+    cfg.run_id,
+    cfg.shard_id,
+    cfg.shard_count,
+    #pools,
+    price_history_count,
+    swap_count
+  ))
+end
+
+local function run_materialize_phase(con, cfg)
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM pools")) or 0) > 0, "pools table is empty; run bootstrap first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run bootstrap first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM price_history")) or 0) > 0, "price_history table is empty; run shard-prepare first")
+  assert((tonumber(con:query_row("SELECT COUNT(*) FROM swap_transactions")) or 0) > 0, "swap_transactions table is empty; run shard-prepare first")
+  local existing_run = prepare_state.ensure_materialize_ready(con, cfg)
+  cfg.shard_count = existing_run.shard_count
+
+  prepare_state.ensure_run(con, cfg, {
+    phase = cfg.phase,
+    run_id = cfg.run_id,
+    shard_count = cfg.shard_count,
+    token_count = cfg.token_count,
+    pool_count = cfg.pool_count,
+    hot_pool_count = cfg.hot_pool_count,
+    warm_pool_count = cfg.warm_pool_count,
+  })
+
+  local counts = materialize.run(con, cfg)
+  print(string.format(
+    "Materialize complete: run_id=%s wallet_profiles=%d pool_stats_live=%d defi_events=%d pattern_shape_embeddings=%d pool_snapshots=%d",
+    cfg.run_id ~= "" and cfg.run_id or string.format("%s-materialize", cfg.profile),
+    counts.wallet_profiles or 0,
+    counts.pool_stats_live or 0,
+    counts.defi_events or 0,
+    counts.pattern_shape_embeddings or 0,
+    counts.pool_snapshots or 0
+  ))
+end
+
+local function cmd_run()
+  local cfg = config.resolve()
+  config.validate(cfg)
+  if cfg.dry_run then
+    config.print_summary(cfg)
+    return
+  end
+
+  local drv = sysbench.sql.driver()
+  local con = drv:connect()
+
+  schema.create_all(con, root, cfg)
+  if cfg.schema_only then
+    return
+  end
+
+  if cfg.phase == "shard-prepare" then
+    run_shard_prepare(con, cfg)
+    return
+  end
+
+  if cfg.phase == "materialize" then
+    run_materialize_phase(con, cfg)
+    return
+  end
+
+  if cfg.phase == "bootstrap" and (cfg.phase_explicit or phase_flag_present_in_argv()) then
+    run_bootstrap_only(con, cfg)
+    return
+  end
+
+  run_legacy_prepare(con, cfg)
 end
 
 sysbench.cmdline.commands = {

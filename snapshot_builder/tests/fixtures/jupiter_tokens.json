@@ -1,0 +1,72 @@
+[
+  {
+    "id": "So11111111111111111111111111111111111111112",
+    "symbol": "SOL",
+    "name": "Solana",
+    "decimals": 9,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  },
+  {
+    "id": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "symbol": "USDC",
+    "name": "USD Coin",
+    "decimals": 6,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  },
+  {
+    "id": "BonkMint111111111111111111111111111111111111111",
+    "symbol": "BONK",
+    "name": "Bonk",
+    "decimals": 5,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  },
+  {
+    "id": "SeedMintQuote111111111111111111111111111111111111",
+    "symbol": "SEED",
+    "name": "Seed Quote",
+    "decimals": 9,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  },
+  {
+    "id": "MintAlpha11111111111111111111111111111111111111",
+    "symbol": "ALPHA",
+    "name": "Alpha Token",
+    "decimals": 9,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  },
+  {
+    "id": "MintBeta111111111111111111111111111111111111111",
+    "symbol": "BETA",
+    "name": "Beta Token",
+    "decimals": 9,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  },
+  {
+    "id": "MintGamma1111111111111111111111111111111111111",
+    "symbol": "GAMMA",
+    "name": "Gamma Token",
+    "decimals": 9,
+    "verified": true,
+    "tags": [
+      "verified"
+    ]
+  }
+]

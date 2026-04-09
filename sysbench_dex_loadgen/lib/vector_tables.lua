@@ -312,17 +312,14 @@ local function insert_rows(con, table_name, columns, rows, timestamp_columns)
   return #rows
 end
 
-function M.seed(con, ctx)
+function M.seed_static(con, ctx)
   ctx = ctx or {}
   local tokens = ctx.tokens or {}
   local pools = ctx.pools or {}
-  local price_history = ctx.price_history or {}
 
   local token_embeddings = resolve_token_embeddings(tokens, ctx)
   local pattern_embeddings = M.build_pattern_embeddings(pools, ctx)
-  local pattern_shape_embeddings = M.build_pattern_shape_embeddings(pools, price_history, ctx)
 
-  con:query("DELETE FROM pattern_shape_embeddings")
   con:query("DELETE FROM pattern_embeddings")
 
   for _, row in ipairs(token_embeddings) do
@@ -339,6 +336,21 @@ function M.seed(con, ctx)
     {"pool_address", "token_base_address", "token_base_symbol", "token_quote_symbol", "pair_name", "dex", "chain", "embedding", "volume_24h", "liquidity_usd", "market_cap", "price_usd", "price_change_5m", "price_change_1h", "price_change_6h", "price_change_24h"},
     pattern_embeddings
   )
+  return {
+    tokens = #token_embeddings,
+    pattern_embeddings = pattern_count,
+    pattern_shape_embeddings = 0,
+  }
+end
+
+function M.seed_dynamic(con, ctx)
+  ctx = ctx or {}
+  local pools = ctx.pools or {}
+  local price_history = ctx.price_history or {}
+  local pattern_shape_embeddings = M.build_pattern_shape_embeddings(pools, price_history, ctx)
+
+  con:query("DELETE FROM pattern_shape_embeddings")
+
   local shape_count = insert_rows(
     con,
     "pattern_shape_embeddings",
@@ -348,9 +360,19 @@ function M.seed(con, ctx)
   )
 
   return {
-    tokens = #token_embeddings,
-    pattern_embeddings = pattern_count,
+    tokens = 0,
+    pattern_embeddings = 0,
     pattern_shape_embeddings = shape_count,
+  }
+end
+
+function M.seed(con, ctx)
+  local static_counts = M.seed_static(con, ctx)
+  local dynamic_counts = M.seed_dynamic(con, ctx)
+  return {
+    tokens = static_counts.tokens or 0,
+    pattern_embeddings = static_counts.pattern_embeddings or 0,
+    pattern_shape_embeddings = dynamic_counts.pattern_shape_embeddings or 0,
   }
 end
 
