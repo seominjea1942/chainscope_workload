@@ -61,7 +61,7 @@ M.synthetic_name_modifiers = {
 }
 
 M.dex_names = {
-  "Raydium", "Meteora", "Orca", "pumpfun", "pumpswap",
+  "Raydium", "Meteora", "Orca", "Pumpfun", "Pumpswap",
 }
 
 M.generation_tiers = {

@@ -16,6 +16,31 @@ local checks = {
     count_sql = "SELECT COUNT(*) FROM pools",
     extra = {
       {
+        label = "case_split_dex_keys",
+        sql = [[
+          SELECT COUNT(*)
+          FROM (
+            SELECT LOWER(dex) AS dex_key
+            FROM pools
+            WHERE dex IS NOT NULL AND dex <> ''
+            GROUP BY LOWER(dex)
+            HAVING COUNT(DISTINCT dex) > 1
+          ) split_keys
+        ]],
+      },
+      {
+        label = "non_positive_price_rows",
+        sql = "SELECT COUNT(*) FROM pools WHERE price_usd IS NULL OR price_usd <= 0 OR price_usd > 500",
+      },
+      {
+        label = "non_positive_liquidity_rows",
+        sql = "SELECT COUNT(*) FROM pools WHERE liquidity_usd IS NULL OR liquidity_usd <= 0",
+      },
+      {
+        label = "non_positive_volume_rows",
+        sql = "SELECT COUNT(*) FROM pools WHERE volume_24h IS NULL OR volume_24h <= 0",
+      },
+      {
         label = "orphan_tokens",
         sql = [[
           SELECT COUNT(*)
@@ -68,6 +93,10 @@ local checks = {
       {
         label = "distinct_wallets",
         sql = "SELECT COUNT(DISTINCT trader_wallet) FROM swap_transactions",
+      },
+      {
+        label = "non_positive_amount_rows",
+        sql = "SELECT COUNT(*) FROM swap_transactions WHERE base_amount IS NULL OR base_amount <= 0 OR quote_amount IS NULL OR quote_amount <= 0",
       },
       {
         label = "orphan_pools",

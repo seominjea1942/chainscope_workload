@@ -1,3 +1,4 @@
+local dataset_guardrails = require("dataset_guardrails")
 local random = require("random")
 local reference = require("reference")
 local synthetic_identity = require("synthetic_identity")
@@ -90,7 +91,7 @@ end
 
 local function price_shape(pool, progress, step_index)
   local pool_id = pool_numeric_id(pool)
-  local base_price = tonumber(pool.price_usd) or 1.0
+  local base_price = dataset_guardrails.normalize_price_usd(pool.price_usd, 1.0)
   local amplitude = clamp(0.003 + pool_volatility_hint(pool) * 0.045, 0.003, 0.06)
   local normalized_progress = clamp(progress, 0, 1)
   local damping = 1 - normalized_progress
@@ -423,6 +424,9 @@ function M.seed_swaps(con, pools, cfg)
       quote_amount = usd_value * fee_multiplier
     end
 
+    base_amount = dataset_guardrails.normalize_swap_amount(base_amount)
+    quote_amount = dataset_guardrails.normalize_swap_amount(quote_amount)
+
     local generation_key = make_generation_key("sw", cfg, pool.address, index)
     batch[#batch + 1] = string.format(
       "(%s, %s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
@@ -470,10 +474,10 @@ local function build_live_pools(cfg)
 
     pools[#pools + 1] = {
       address = synthetic_identity.pool_address(index),
-      dex = dex,
-      price_usd = math.max(0.000001, 0.25 + (((index * 7) % 31) * 0.17)),
-      liquidity_usd = liquidity_usd,
-      volume_24h = volume_24h,
+      dex = dataset_guardrails.normalize_dex_name(dex),
+      price_usd = dataset_guardrails.normalize_price_usd(0.25 + (((index * 7) % 31) * 0.17)),
+      liquidity_usd = dataset_guardrails.normalize_positive_metric(liquidity_usd, nil, dataset_guardrails.MIN_LIQUIDITY_USD),
+      volume_24h = dataset_guardrails.normalize_positive_metric(volume_24h, nil, dataset_guardrails.MIN_VOLUME_24H_USD),
       price_change_24h = clamp((((index * 13) % 31) - 15) * (0.9 + heat_base), -45, 180),
       heat_score = clamp(heat_base + (((index * 5) % 11) * 0.035), 0.18, 1.45),
       volatility_hint = clamp(0.18 + (((index * 9) % 15) * 0.035), 0.18, 0.95),
@@ -527,10 +531,10 @@ local function load_pools_from_db(con, cfg)
     local sells = tonumber(row[8]) or 0
     pools[#pools + 1] = {
       address = row[1],
-      dex = row[2] or reference.dex_names[1],
-      price_usd = tonumber(row[3]) or 0.01,
-      liquidity_usd = tonumber(row[4]) or 60000,
-      volume_24h = tonumber(row[5]) or 6000,
+      dex = dataset_guardrails.normalize_dex_name(row[2], reference.dex_names[1]),
+      price_usd = dataset_guardrails.normalize_price_usd(row[3], 0.01),
+      liquidity_usd = dataset_guardrails.normalize_positive_metric(row[4], 60000, dataset_guardrails.MIN_LIQUIDITY_USD),
+      volume_24h = dataset_guardrails.normalize_positive_metric(row[5], 6000, dataset_guardrails.MIN_VOLUME_24H_USD),
       price_change_24h = tonumber(row[6]) or 0,
       heat_score = clamp(0.15 + (((buys + sells) * 50) / math.max(1000.0, tonumber(row[4]) or 1000.0)), 0.15, 1.45),
       volatility_hint = clamp(math.abs(tonumber(row[6]) or 0) / 100.0, 0.12, 0.95),
@@ -618,6 +622,9 @@ function M.append_recent_swaps(con, cfg, state)
       base_amount = usd_value / math.max(price_usd, 0.00000001)
       quote_amount = usd_value * fee_multiplier
     end
+
+    base_amount = dataset_guardrails.normalize_swap_amount(base_amount)
+    quote_amount = dataset_guardrails.normalize_swap_amount(quote_amount)
 
     state.tx_counter = state.tx_counter + 1
     local generation_key = string.format("live:%s:%d:%d", state.session_id, state.thread_id, state.tx_counter)

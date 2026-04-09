@@ -1,3 +1,4 @@
+local dataset_guardrails = require("dataset_guardrails")
 local reference = require("reference")
 local synthetic_identity = require("synthetic_identity")
 local trade_shape = require("trade_shape")
@@ -256,7 +257,7 @@ end
 
 local function build_pool_record(index, base_token, quote_token, numeric_seed, cfg)
   local dex_names = reference.dex_names
-  local dex = dex_names[((index - 1) % #dex_names) + 1]
+  local dex = dataset_guardrails.normalize_dex_name(dex_names[((index - 1) % #dex_names) + 1])
   local tier_multiplier
 
   if base_token.tier == "head" then
@@ -271,15 +272,15 @@ local function build_pool_record(index, base_token, quote_token, numeric_seed, c
   local volatility_hint = clamp(0.12 + ((index * 9) % 17) * 0.045, 0.12, 0.95)
   local liquidity_usd = math.floor((base_token.price_seed_usd * 45000 * heat_score) + (index % 9) * 25000)
   local volume_24h = math.floor(liquidity_usd * (0.08 + heat_score * 0.17))
-  local price_usd = clamp(base_token.price_seed_usd / quote_token.price_seed_usd, 0.00000001, 250000.0)
+  local price_usd = dataset_guardrails.normalize_price_usd(base_token.price_seed_usd / quote_token.price_seed_usd)
   local age_hours = 24 + (index * 11 % 1440)
   local price_change_24h = clamp((((index * 13) % 31) - 15) * (0.9 + heat_score), -45, 180)
   local price_change_6h = clamp(price_change_24h * 0.56, -30, 110)
   local price_change_1h = clamp(price_change_24h * 0.18 + (((index * 5) % 9) - 4), -14, 35)
   local price_change_5m = clamp(price_change_1h * 0.22, -6, 10)
-  local volume_6h = math.max(250.0, volume_24h * 0.43)
-  local volume_1h = math.max(80.0, volume_24h * 0.11)
-  local volume_5m = math.max(20.0, volume_24h * 0.018)
+  local volume_6h = dataset_guardrails.derive_volume_6h(volume_24h)
+  local volume_1h = dataset_guardrails.derive_volume_1h(volume_24h)
+  local volume_5m = dataset_guardrails.derive_volume_5m(volume_24h)
   local txn_count_24h = math.max(18, math.floor(volume_24h / math.max(45, price_usd * 320)))
   local txn_count_1h = math.max(4, math.floor(txn_count_24h * 0.11))
   local txn_count_5m = math.max(1, math.floor(txn_count_24h * 0.018))
@@ -291,7 +292,7 @@ local function build_pool_record(index, base_token, quote_token, numeric_seed, c
   local market_cap = math.floor(base_token.price_seed_usd * (base_token.tier == "head" and 20000000 or base_token.tier == "mid" and 6000000 or 900000))
   local fdv = math.floor(market_cap * (1.05 + ((index % 7) * 0.05)))
 
-  return {
+  return dataset_guardrails.apply_pool_record_guardrails({
     address = synthetic_identity.pool_address(index),
     dex = dex,
     token_base_symbol = base_token.symbol,
@@ -323,7 +324,7 @@ local function build_pool_record(index, base_token, quote_token, numeric_seed, c
     heat_score = heat_score,
     volatility_hint = volatility_hint,
     age_hours = age_hours,
-  }
+  })
 end
 
 local function build_pools(tokens, cfg)
@@ -349,21 +350,25 @@ local function normalize_imported_pools(imported_pools, token_by_address, cfg)
     local base_token = token_by_address[pool.token_base_address] or {symbol = "BASE", price_seed_usd = 1.0, tier = "mid"}
     local quote_token = token_by_address[pool.token_quote_address] or {symbol = "QUOTE", price_seed_usd = 1.0, tier = "head"}
     local numeric_seed = tonumber(pool.numeric_seed) or tonumber(tostring(pool.address):match("(%d+)$")) or (#pools + 1)
-    local record = build_pool_record(#pools + 1, base_token, quote_token, numeric_seed, cfg)
+    local baseline_record = build_pool_record(#pools + 1, base_token, quote_token, numeric_seed, cfg)
+    local record = {}
+    for key, value in pairs(baseline_record) do
+      record[key] = value
+    end
     local snapshot_at = db_datetime_from_snapshot(pool.snapshot_at)
 
     record.address = pool.address
-    record.dex = pool.dex or pool.dex_id or record.dex
+    record.dex = pool.dex or pool.dex_id or baseline_record.dex
     record.token_base_address = pool.token_base_address
     record.token_quote_address = pool.token_quote_address
     record.token_base_symbol = pool.token_base_symbol or base_token.symbol
     record.token_quote_symbol = pool.token_quote_symbol or quote_token.symbol
-    record.price_usd = tonumber(pool.price_usd) or record.price_usd
-    record.liquidity_usd = tonumber(pool.liquidity_usd) or record.liquidity_usd
-    record.volume_24h = tonumber(pool.volume_24h) or tonumber(pool.volume_24h_usd) or record.volume_24h
-    record.volume_6h = tonumber(pool.volume_6h) or math.max(250.0, record.volume_24h * 0.43)
-    record.volume_1h = tonumber(pool.volume_1h) or math.max(80.0, record.volume_24h * 0.11)
-    record.volume_5m = tonumber(pool.volume_5m) or math.max(20.0, record.volume_24h * 0.018)
+    record.price_usd = tonumber(pool.price_usd)
+    record.liquidity_usd = tonumber(pool.liquidity_usd)
+    record.volume_24h = tonumber(pool.volume_24h) or tonumber(pool.volume_24h_usd)
+    record.volume_6h = tonumber(pool.volume_6h)
+    record.volume_1h = tonumber(pool.volume_1h)
+    record.volume_5m = tonumber(pool.volume_5m)
     record.market_cap = tonumber(pool.market_cap) or record.market_cap
     record.fdv = tonumber(pool.fdv) or record.fdv
     record.pool_created_at = db_datetime_from_snapshot(pool.pool_created_at or pool.pair_created_at or snapshot_at)
@@ -379,6 +384,7 @@ local function normalize_imported_pools(imported_pools, token_by_address, cfg)
     record.txns_1h_sells = tonumber(pool.txns_1h_sells) or record.txns_1h_sells
     record.txns_5m_buys = tonumber(pool.txns_5m_buys) or record.txns_5m_buys
     record.txns_5m_sells = tonumber(pool.txns_5m_sells) or record.txns_5m_sells
+    dataset_guardrails.apply_pool_record_guardrails(record, baseline_record)
     record.imported = true
 
     pools[#pools + 1] = record
