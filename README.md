@@ -182,6 +182,7 @@ bash sysbench_dex_loadgen/tests/test_live_workload.sh
 ## Additional Reading
 
 - [docs/command-reference.md](docs/command-reference.md)
+- [docs/2026-04-09-10b-distributed-prepare-sizing.md](docs/2026-04-09-10b-distributed-prepare-sizing.md)
 - [snapshot_builder/README.md](snapshot_builder/README.md)
 - [sysbench_dex_loadgen/README.md](sysbench_dex_loadgen/README.md)
 - [sysbench_dex_loadgen/CONFIGURATION.md](sysbench_dex_loadgen/CONFIGURATION.md)
