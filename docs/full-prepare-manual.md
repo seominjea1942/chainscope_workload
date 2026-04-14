@@ -338,6 +338,11 @@ Use a dedicated `run-id`. Even on one machine, keep `shard-count=1`.
   --schema-mode=portable
 ```
 
+`materialize` now avoids loading full `swap_transactions` and
+`price_history` snapshots into Lua. The heavy work in this phase is still real,
+but it is now primarily database-side aggregation and a streamed historical pass
+instead of client-side fact-table materialization.
+
 ## 7. Distributed Prepare
 
 This is the important part when you want to scale out historical loading.

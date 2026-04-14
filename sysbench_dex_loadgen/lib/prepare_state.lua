@@ -4,6 +4,10 @@ local sql_util = require("sql_util")
 local M = {}
 
 local sql_quote = sql_util.quote
+
+local function sql_integer(value)
+  return string.format("%.0f", tonumber(value) or 0)
+end
 local immutable_run_keys = {
   "profile",
   "shard_count",
@@ -26,13 +30,46 @@ local function run_id(cfg)
   return string.format("%s-%s", cfg.profile or "run", cfg.phase or "bootstrap")
 end
 
+local function each_result_row(result, callback)
+  if not result then
+    return
+  end
+
+  if result.nrows ~= nil then
+    for _ = 1, tonumber(result.nrows) or 0 do
+      local row = result:fetch_row()
+      if not row then
+        break
+      end
+      callback(row)
+    end
+    return
+  end
+
+  while true do
+    local row = result:fetch_row()
+    if not row then
+      break
+    end
+    callback(row)
+  end
+end
+
 local function query_single_row(con, sql)
   local result = con:query(sql)
   if not result then
     return nil
   end
 
+  if result.nrows ~= nil and (tonumber(result.nrows) or 0) <= 0 then
+    return nil
+  end
+
   return result:fetch_row()
+end
+
+local function row_count(con, sql)
+  return tonumber(con:query_row(sql)) or 0
 end
 
 local function build_run_config(cfg, manifest)
@@ -50,6 +87,7 @@ local function build_run_config(cfg, manifest)
     history_hours = tonumber(cfg.history_hours) or 0,
     candle_interval_min = tonumber(cfg.candle_interval_min) or 0,
     seed = tonumber(cfg.seed) or 0,
+    resume_from = tostring(cfg.resume_from or ""),
   }
 
   for key, value in pairs(manifest or {}) do
@@ -108,10 +146,94 @@ function M.mark_shard(con, cfg, status)
   ))
 end
 
-function M.load_run(con, cfg)
+function M.load_shard_checkpoint(con, cfg, stage)
+  local checkpoint_where = string.format(
+    "run_id = %s AND shard_id = %d AND phase = %s AND stage = %s",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_quote(cfg.phase or "bootstrap"),
+    sql_quote(stage or "swaps")
+  )
+  if row_count(con, "SELECT COUNT(*) FROM prepare_shard_checkpoints WHERE " .. checkpoint_where) == 0 then
+    return nil
+  end
+
   local row = query_single_row(con, string.format(
-    "SELECT run_id, phase, profile, shard_count, config_json FROM prepare_runs WHERE run_id = %s LIMIT 1",
-    sql_quote(run_id(cfg))
+    "SELECT stage, next_swap_index, rng_state FROM prepare_shard_checkpoints " ..
+      "WHERE %s LIMIT 1",
+    checkpoint_where
+  ))
+  if not row then
+    return nil
+  end
+
+  return {
+    stage = row[1],
+    next_swap_index = tonumber(row[2]) or 1,
+    rng_state = tonumber(row[3]) or 0,
+  }
+end
+
+function M.save_shard_checkpoint(con, cfg, stage, next_swap_index, rng_state)
+  con:query(string.format(
+    "REPLACE INTO prepare_shard_checkpoints " ..
+      "(run_id, shard_id, phase, stage, next_swap_index, rng_state) VALUES (%s, %d, %s, %s, %s, %s)",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_quote(cfg.phase or "bootstrap"),
+    sql_quote(stage or "swaps"),
+    sql_integer(next_swap_index),
+    sql_integer(rng_state)
+  ))
+end
+
+function M.load_materialize_checkpoints(con, cfg)
+  local checkpoints = {}
+  local checkpoint_where = string.format("run_id = %s", sql_quote(run_id(cfg)))
+  if row_count(con, "SELECT COUNT(*) FROM prepare_materialize_checkpoints WHERE " .. checkpoint_where) == 0 then
+    return checkpoints
+  end
+
+  local result = con:query(string.format(
+    "SELECT stage, status, updated_at FROM prepare_materialize_checkpoints WHERE %s",
+    checkpoint_where
+  ))
+  if not result then
+    return checkpoints
+  end
+
+  each_result_row(result, function(row)
+    local stage = tostring(row[1] or "")
+    if stage ~= "" then
+      checkpoints[stage] = {
+        stage = stage,
+        status = tostring(row[2] or ""),
+        updated_at = row[3],
+      }
+    end
+  end)
+
+  return checkpoints
+end
+
+function M.save_materialize_checkpoint(con, cfg, stage, status)
+  con:query(string.format(
+    "REPLACE INTO prepare_materialize_checkpoints (run_id, stage, status) VALUES (%s, %s, %s)",
+    sql_quote(run_id(cfg)),
+    sql_quote(stage or ""),
+    sql_quote(status or "running")
+  ))
+end
+
+function M.load_run(con, cfg)
+  local run_where = string.format("run_id = %s", sql_quote(run_id(cfg)))
+  if row_count(con, "SELECT COUNT(*) FROM prepare_runs WHERE " .. run_where) == 0 then
+    return nil
+  end
+
+  local row = query_single_row(con, string.format(
+    "SELECT run_id, phase, profile, shard_count, config_json FROM prepare_runs WHERE %s LIMIT 1",
+    run_where
   ))
   if not row then
     return nil

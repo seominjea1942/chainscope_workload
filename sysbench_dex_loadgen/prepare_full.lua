@@ -15,6 +15,7 @@ local derive = require("derive")
 local history = require("history")
 local materialize = require("materialize")
 local prepare_state = require("prepare_state")
+local shard_prepare = require("shard_prepare")
 local schema = require("schema")
 local auxiliary = require("auxiliary")
 local validator = require("validate")
@@ -85,43 +86,75 @@ local function run_bootstrap_only(con, cfg)
   ))
 end
 
+local function table_has_rows(con, table_name)
+  local sql = string.format("SELECT 1 FROM %s LIMIT 1", tostring(table_name))
+  return con:query_row(sql) ~= nil
+end
+
+local function tune_materialize_session(con)
+  local statements = {
+    "SET SESSION tidb_mem_quota_query = 17179869184",
+  }
+
+  for _, sql in ipairs(statements) do
+    local ok, err = pcall(function()
+      con:query(sql)
+    end)
+    if not ok then
+      io.stderr:write(string.format(
+        "WARN: failed to apply materialize session tuning '%s': %s\n",
+        sql,
+        tostring(err)
+      ))
+    end
+  end
+end
+
 local function run_shard_prepare(con, cfg)
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM pools")) or 0) > 0, "pools table is empty; run bootstrap first")
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run bootstrap first")
 
-  prepare_state.ensure_run(con, cfg, {
-    phase = cfg.phase,
-    run_id = cfg.run_id,
-    shard_count = cfg.shard_count,
-    shard_id = cfg.shard_id,
-    token_count = cfg.token_count,
-    pool_count = cfg.pool_count,
-    hot_pool_count = cfg.hot_pool_count,
-    warm_pool_count = cfg.warm_pool_count,
+  local counts = shard_prepare.run(con, cfg, {
+    history = history,
+    prepare_state = prepare_state,
+    reconnect = function(active_con)
+      pcall(function()
+        if active_con and active_con.disconnect then
+          active_con:disconnect()
+        end
+      end)
+
+      local drv = sysbench.sql.driver()
+      return drv:connect()
+    end,
+    mark_failed = function(failed_cfg)
+      local ok, retry_con = pcall(function()
+        local drv = sysbench.sql.driver()
+        return drv:connect()
+      end)
+      if ok and retry_con then
+        prepare_state.mark_shard(retry_con, failed_cfg, "failed")
+      end
+    end,
   })
-  prepare_state.mark_shard(con, cfg, "running")
 
-  local pools = history.load_pools_for_prepare(con, cfg)
-  local price_history_count = history.seed_price_history(con, pools, cfg)
-  local swap_count = history.seed_swaps(con, pools, cfg)
-
-  prepare_state.mark_shard(con, cfg, "completed")
   print(string.format(
     "Shard prepare complete: run_id=%s shard=%d/%d pools=%d price_history=%d swaps=%d",
     cfg.run_id,
     cfg.shard_id,
     cfg.shard_count,
-    #pools,
-    price_history_count,
-    swap_count
+    counts.pool_count,
+    counts.price_history_count,
+    counts.swap_count
   ))
 end
 
 local function run_materialize_phase(con, cfg)
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM pools")) or 0) > 0, "pools table is empty; run bootstrap first")
   assert((tonumber(con:query_row("SELECT COUNT(*) FROM tokens")) or 0) > 0, "tokens table is empty; run bootstrap first")
-  assert((tonumber(con:query_row("SELECT COUNT(*) FROM price_history")) or 0) > 0, "price_history table is empty; run shard-prepare first")
-  assert((tonumber(con:query_row("SELECT COUNT(*) FROM swap_transactions")) or 0) > 0, "swap_transactions table is empty; run shard-prepare first")
+  assert(table_has_rows(con, "price_history"), "price_history table is empty; run shard-prepare first")
+  assert(table_has_rows(con, "swap_transactions"), "swap_transactions table is empty; run shard-prepare first")
+  tune_materialize_session(con)
   local existing_run = prepare_state.ensure_materialize_ready(con, cfg)
   cfg.shard_count = existing_run.shard_count
 
@@ -135,7 +168,19 @@ local function run_materialize_phase(con, cfg)
     warm_pool_count = cfg.warm_pool_count,
   })
 
-  local counts = materialize.run(con, cfg)
+  local counts = materialize.run(con, cfg, {
+    prepare_state = prepare_state,
+    reconnect = function(active_con)
+      pcall(function()
+        if active_con and active_con.disconnect then
+          active_con:disconnect()
+        end
+      end)
+
+      local drv = sysbench.sql.driver()
+      return drv:connect()
+    end,
+  })
   print(string.format(
     "Materialize complete: run_id=%s wallet_profiles=%d pool_stats_live=%d defi_events=%d pattern_shape_embeddings=%d pool_snapshots=%d",
     cfg.run_id ~= "" and cfg.run_id or string.format("%s-materialize", cfg.profile),

@@ -31,16 +31,49 @@ function M.build_weighted_picker(items, weight_fn)
     cumulative[index] = total
   end
 
+  if #items == 0 then
+    return function()
+      return nil, nil
+    end
+  end
+
   return function(rng)
     local target = rng:uniform() * total
-    for index, upper_bound in ipairs(cumulative) do
-      if target <= upper_bound then
-        return items[index], index
-      end
-    end
-
-    return items[#items], #items
+    local index = M.find_weighted_index(cumulative, target, total)
+    return items[index], index
   end
+end
+
+function M.find_weighted_index(cumulative, target, total)
+  local upper = #cumulative
+  if upper == 0 then
+    return nil
+  end
+
+  local effective_total = tonumber(total) or cumulative[upper] or 0
+  if effective_total <= 0 then
+    return upper
+  end
+
+  local goal = tonumber(target) or 0
+  if goal <= 0 then
+    return 1
+  end
+  if goal >= effective_total then
+    return upper
+  end
+
+  local lower = 1
+  while lower < upper do
+    local middle = math.floor((lower + upper) / 2)
+    if goal <= cumulative[middle] then
+      upper = middle
+    else
+      lower = middle + 1
+    end
+  end
+
+  return lower
 end
 
 return M

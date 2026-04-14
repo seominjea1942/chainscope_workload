@@ -65,6 +65,7 @@ local counts = vector_tables.seed(fake, {
   token_embedding_dim = 8,
   pattern_embedding_dim = 6,
   shape_embedding_dim = 6,
+  insert_batch_size = 2,
 })
 
 assert(counts.tokens == 2)
@@ -72,7 +73,7 @@ assert(counts.pattern_embeddings == 2)
 assert(counts.pattern_shape_embeddings == 2)
 
 local joined = table.concat(fake.queries, "\n")
-assert(joined:find("UPDATE tokens SET embedding", 1, true))
+assert(joined:find("UPDATE tokens SET embedding = CASE address", 1, true))
 assert(joined:find("INSERT INTO pattern_embeddings", 1, true))
 assert(joined:find("INSERT INTO pattern_shape_embeddings", 1, true))
 LUA

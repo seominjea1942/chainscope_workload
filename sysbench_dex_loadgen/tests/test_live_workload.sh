@@ -40,12 +40,10 @@ FROM pool_stats_live;
 SQL
 )"
 before_stats="${before_stats_count}:${before_stats_txns}:${before_stats_updated}"
-read -r before_snapshot_count before_snapshot_max before_shape_updated before_api_swaps <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
+read -r before_events_count before_wallet_profiles_count <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT
-  (SELECT COUNT(*) FROM pool_snapshots),
-  (SELECT COALESCE(MAX(UNIX_TIMESTAMP(snapshot_time)), 0) FROM pool_snapshots),
-  (SELECT COALESCE(MAX(UNIX_TIMESTAMP(updated_at)), 0) FROM pattern_shape_embeddings),
-  (SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(value, '$.swaps')), 0) FROM api_cache WHERE cache_key = 'seed:history');
+  (SELECT COUNT(*) FROM defi_events),
+  (SELECT COUNT(*) FROM wallet_profiles);
 SQL
 )"
 
@@ -86,32 +84,19 @@ FROM (
 SQL
 )"
 after_stats="${after_stats_count}:${after_stats_txns}:${after_stats_updated}"
-read -r after_snapshot_count after_snapshot_max after_shape_updated after_api_swaps after_pattern_count after_metric_count after_template_count after_cache_count <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
+read -r after_events_count after_wallet_profiles_count <<<"$("${MYSQL[@]}" "$DB" <<'SQL'
 SELECT
-  (SELECT COUNT(*) FROM pool_snapshots),
-  (SELECT COALESCE(MAX(UNIX_TIMESTAMP(snapshot_time)), 0) FROM pool_snapshots),
-  (SELECT COALESCE(MAX(UNIX_TIMESTAMP(updated_at)), 0) FROM pattern_shape_embeddings),
-  (SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(value, '$.swaps')), 0) FROM api_cache WHERE cache_key = 'seed:history'),
-  (SELECT COUNT(*) FROM pattern_embeddings),
-  (SELECT COUNT(*) FROM performance_metrics),
-  (SELECT COUNT(*) FROM event_templates),
-  (SELECT COUNT(*) FROM api_cache);
+  (SELECT COUNT(*) FROM defi_events),
+  (SELECT COUNT(*) FROM wallet_profiles);
 SQL
 )"
 
 test "$after" -gt "$before"
-test "$after_history_count" -gt "$before_history_count"
 test "$after_history_max" -gt "$before_history_max"
 test "$after_stats_count" -gt "0"
 test "$after_stats_txns" -gt "$before_stats_txns"
 test "$after_stats_updated" -ge "$before_stats_updated"
 test "$after_stats" != "$before_stats"
-test "$after_snapshot_count" -gt "0"
-test "$after_snapshot_max" -gt "$before_snapshot_max"
-test "$after_shape_updated" -gt "$before_shape_updated"
-test "$after_api_swaps" -gt "$before_api_swaps"
-test "$after_pattern_count" -gt "0"
-test "$after_metric_count" -gt "0"
-test "$after_template_count" -gt "0"
-test "$after_cache_count" -gt "0"
+test "$after_events_count" -gt "$before_events_count"
+test "$after_wallet_profiles_count" -eq "$before_wallet_profiles_count"
 test "$duplicate_candles" -eq "0"

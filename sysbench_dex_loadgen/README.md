@@ -48,6 +48,28 @@ Drive live append traffic against the same dataset:
 The `live` wrapper injects a large `--events` value when you do not provide one so `--time`-based runs work reliably with `sysbench 1.0.20` custom Lua scripts.
 Use `--schema-mode=live` on vector-capable TiDB builds, `--schema-mode=portable` on local servers without vector support, or keep the default `auto` detection.
 
+The live workload now defaults to a more realistic HTAP shape:
+
+- `70%` write / `30%` read event mix
+- `swap_transactions` driven by a target insert rate with rolling retention
+- `price_history` refreshed on a fixed interval for the most active pools
+- `pool_stats_live` refreshed by bulk upsert without clearing the table first
+- `defi_events` appended incrementally instead of being rebuilt
+- read-side mix covering screener, pool detail, candles, search, and one heavier SQL-style aggregation
+
+The dispatcher now tries to keep the *actual emitted SQL statement mix* closer to
+the configured `write-ratio`, not only the event-selection probability. Rolling
+retention for `swap_transactions` is still enforced so the table stays near
+`~10M` rows.
+
+Representative live tuning knobs:
+
+- `--live-swap-inserts-per-sec=8`
+- `--live-swap-retention=10000000`
+- `--live-candle-active-pool-count=250`
+- `--live-pool-stats-refresh-interval-sec=30`
+- `--live-event-refresh-interval-sec=60`
+
 ## Validation Profile and Phased Prepare
 
 The `validation` profile is the first scalable validation profile. It is meant
@@ -98,6 +120,28 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
   --shard-id=1 \
   run
 ```
+
+If a shard fails after `price_history` finishes but during swap insertion,
+rerun the same shard with:
+
+```bash
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  --mysql-host=127.0.0.1 \
+  --mysql-port=4000 \
+  --mysql-user=root \
+  --mysql-db=chainscope_demo \
+  --profile=validation \
+  --phase=shard-prepare \
+  --run-id=validation-demo \
+  --shard-count=2 \
+  --shard-id=1 \
+  --resume-from=swaps \
+  run
+```
+
+`--resume-from=swaps` is a stage-level recovery option. It skips
+`price_history` and reruns only `swap_transactions` for that shard. It is not
+row-level checkpoint resume.
 
 Example final materialization:
 
@@ -251,7 +295,7 @@ sysbench sysbench_dex_loadgen/prepare_full.lua \
 
 - Use [CONFIGURATION.md](./CONFIGURATION.md) for the option reference.
 - Run `bash snapshot_builder/tests/test_snapshot_to_seed_workflow.sh` for the fixture-backed snapshot-to-seed path.
-- Use `bash sysbench_dex_loadgen/tests/test_live_workload.sh` for a playground-backed live smoke test.
+- Use `bash sysbench_dex_loadgen/tests/test_live_workload.sh` for a playground-backed live smoke test that checks live swap growth, candle advancement, `pool_stats_live` refresh, `defi_events` append behavior, and duplicate-candle protection.
 - Use `bash sysbench_dex_loadgen/tests/test_validation_report.sh` to confirm validation output is present.
 - Use `bash sysbench_dex_loadgen/tests/test_vector_companion_tables.sh` for local portable vector smoke coverage.
 - Use `bash sysbench_dex_loadgen/tests/test_vector_live_prepare.sh` for TiDB Cloud native vector verification.

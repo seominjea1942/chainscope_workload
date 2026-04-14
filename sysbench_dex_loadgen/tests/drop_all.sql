@@ -1,3 +1,7 @@
+DROP TABLE IF EXISTS prepare_shard_progress;
+DROP TABLE IF EXISTS prepare_shard_checkpoints;
+DROP TABLE IF EXISTS prepare_materialize_checkpoints;
+DROP TABLE IF EXISTS prepare_runs;
 DROP TABLE IF EXISTS api_cache;
 DROP TABLE IF EXISTS event_templates;
 DROP TABLE IF EXISTS pool_snapshots;
@@ -7,6 +11,8 @@ DROP TABLE IF EXISTS pattern_embeddings;
 DROP TABLE IF EXISTS pool_stats_live;
 DROP TABLE IF EXISTS defi_events;
 DROP TABLE IF EXISTS wallet_profiles;
+DROP TABLE IF EXISTS prepare_wallet_profile_stage;
+DROP TABLE IF EXISTS prepare_wallet_profile_bucket_checkpoints;
 DROP TABLE IF EXISTS swap_transactions;
 DROP TABLE IF EXISTS price_history;
 DROP TABLE IF EXISTS token_safety;

@@ -67,6 +67,9 @@ SELECT COUNT(*) FROM wallet_profiles;
 SELECT COUNT(*) FROM pool_stats_live;
 SELECT COUNT(*) FROM pattern_shape_embeddings;
 SELECT COUNT(*) FROM pool_snapshots;
+SELECT COUNT(*) FROM performance_metrics;
+SELECT COUNT(*) FROM event_templates;
+SELECT COUNT(*) FROM api_cache;
 SELECT phase FROM prepare_runs WHERE run_id = 'materialize-run';
 SELECT shard_count FROM prepare_runs WHERE run_id = 'materialize-run';
 SQL
@@ -80,5 +83,8 @@ test "${after[2]}" -gt 0
 test "${after[3]}" -gt 0
 test "${after[4]}" -gt 0
 test "${after[5]}" -gt 0
-test "${after[6]}" = "materialize"
-test "${after[7]}" = "2"
+test "${after[6]}" -gt 0
+test "${after[7]}" -gt 0
+test "${after[8]}" -gt 0
+test "${after[9]}" = "materialize"
+test "${after[10]}" = "2"
