@@ -1,4 +1,5 @@
 local dataset_guardrails = require("dataset_guardrails")
+local error_render = require("error_render")
 local random = require("random")
 local reference = require("reference")
 local synthetic_identity = require("synthetic_identity")
@@ -194,61 +195,107 @@ local function pick_trade_side(rng, wallet, pool, progress)
   return rng:uniform() < buy_threshold and "buy" or "sell"
 end
 
-local function build_wallets(cfg)
-  local wallets = {}
+local function wallet_layout(cfg)
   local wallet_count = math.max(10, cfg.wallet_count or 10)
   local whale_limit = math.max(1, math.floor(wallet_count * cfg.whale_wallet_ratio))
   local bot_limit = whale_limit + math.max(1, math.floor(wallet_count * cfg.bot_wallet_ratio))
   local smart_limit = math.max(bot_limit + 1, math.floor(wallet_count * 0.20))
   local active_limit = math.max(smart_limit + 1, math.floor(wallet_count * 0.45))
 
-  for index = 1, wallet_count do
-    local persona
-    local activity_weight
-    local size_multiplier
-    local rank_factor = 1 / (1 + ((index - 1) * 0.035))
+  return {
+    wallet_count = wallet_count,
+    whale_limit = whale_limit,
+    bot_limit = bot_limit,
+    smart_limit = smart_limit,
+    active_limit = active_limit,
+  }
+end
 
-    if index <= whale_limit then
-      persona = "whale"
-      activity_weight = 1.35 * rank_factor
-      size_multiplier = 18.0
-    elseif index <= bot_limit then
-      persona = "bot"
-      activity_weight = 3.40 * rank_factor
-      size_multiplier = 0.85
-    elseif index <= smart_limit then
-      persona = "smart_money"
-      activity_weight = 1.80 * rank_factor
-      size_multiplier = 4.50
-    elseif index <= active_limit then
-      persona = "active_trader"
-      activity_weight = 2.40 * rank_factor
-      size_multiplier = 1.75
-    else
-      persona = "retail"
-      activity_weight = 1.00 * rank_factor
-      size_multiplier = 0.70
-    end
+local function wallet_profile(index, layout)
+  local persona
+  local activity_weight
+  local size_multiplier
+  local rank_factor = 1 / (1 + ((index - 1) * 0.035))
 
-    wallets[#wallets + 1] = {
-      address = make_wallet_address(index, cfg),
-      persona = persona,
-      activity_weight = activity_weight,
-      size_multiplier = size_multiplier,
-      buy_bias = wallet_buy_bias(persona, index, cfg),
-    }
+  if index <= layout.whale_limit then
+    persona = "whale"
+    activity_weight = 1.35 * rank_factor
+    size_multiplier = 18.0
+  elseif index <= layout.bot_limit then
+    persona = "bot"
+    activity_weight = 3.40 * rank_factor
+    size_multiplier = 0.85
+  elseif index <= layout.smart_limit then
+    persona = "smart_money"
+    activity_weight = 1.80 * rank_factor
+    size_multiplier = 4.50
+  elseif index <= layout.active_limit then
+    persona = "active_trader"
+    activity_weight = 2.40 * rank_factor
+    size_multiplier = 1.75
+  else
+    persona = "retail"
+    activity_weight = 1.00 * rank_factor
+    size_multiplier = 0.70
+  end
+
+  return {
+    persona = persona,
+    activity_weight = activity_weight,
+    size_multiplier = size_multiplier,
+  }
+end
+
+local function build_wallet(index, cfg, layout)
+  local profile = wallet_profile(index, layout)
+  return {
+    address = make_wallet_address(index, cfg),
+    persona = profile.persona,
+    activity_weight = profile.activity_weight,
+    size_multiplier = profile.size_multiplier,
+    buy_bias = wallet_buy_bias(profile.persona, index, cfg),
+  }
+end
+
+local function build_wallets(cfg, layout)
+  local resolved_layout = layout or wallet_layout(cfg)
+  local wallets = {}
+
+  for index = 1, resolved_layout.wallet_count do
+    wallets[#wallets + 1] = build_wallet(index, cfg, resolved_layout)
   end
 
   return wallets
 end
 
-local function build_wallet_coverage_sequence(wallets, swap_count)
-  local sequence = {}
-  local limit = math.min(#wallets, math.max(0, swap_count or 0))
-  for index = 1, limit do
-    sequence[index] = wallets[index]
+local function build_weighted_wallet_index_picker(layout)
+  local cumulative = {}
+  local total = 0
+
+  for index = 1, layout.wallet_count do
+    total = total + wallet_profile(index, layout).activity_weight
+    cumulative[index] = total
   end
-  return sequence
+
+  return function(rng)
+    local target = rng:uniform() * total
+    return random.find_weighted_index(cumulative, target, total)
+  end
+end
+
+local function is_retryable_checkpoint_error(err)
+  local message = error_render.render(err, "checkpoint error")
+  if string.find(message, "2013", 1, true) ~= nil and
+      string.find(message, "Lost connection to MySQL server during query", 1, true) ~= nil then
+    return true
+  end
+
+  return string.find(message, "9004", 1, true) ~= nil and
+    string.find(message, "Resolve lock timeout", 1, true) ~= nil
+end
+
+local function render_checkpoint_error(err)
+  return error_render.render(err, "checkpoint error")
 end
 
 local function sample_trade_usd_value(rng, wallet, pool)
@@ -383,7 +430,26 @@ function M.seed_swaps(con, pools, cfg)
   local inserted = 0
   local batch = {}
   local seed = (tonumber(cfg.seed) or 0) + ((tonumber(cfg.shard_id) or 0) * 104729)
-  local rng = random.new(seed)
+  local resume_index = math.max(1, tonumber(cfg._swap_resume_index) or 1)
+  local resume_rng_state = tonumber(cfg._swap_resume_rng_state) or 0
+  local checkpoint_callback = cfg._swap_checkpoint_callback
+  local last_checkpoint_index
+  local last_checkpoint_rng_state
+  local rng
+  if resume_rng_state > 0 then
+    rng = random.new(resume_rng_state)
+  else
+    assert(
+      resume_index == 1,
+      string.format(
+        "swap checkpoint missing rng_state for run-id=%s shard=%d resume_index=%d",
+        tostring(cfg.run_id),
+        tonumber(cfg.shard_id) or 0,
+        resume_index
+      )
+    )
+    rng = random.new(seed)
+  end
   local target_pools = pools_for_generation(pools, cfg)
 
   if #target_pools == 0 then
@@ -393,19 +459,63 @@ function M.seed_swaps(con, pools, cfg)
   local pool_picker = random.build_weighted_picker(target_pools, function(pool)
     return math.max(0.1, pool_activity_hint(pool)) * (1 + ((tonumber(pool.volume_24h) or 0) / 500000.0))
   end)
-  local wallets = build_wallets(cfg)
-  local wallet_coverage_sequence = build_wallet_coverage_sequence(wallets, cfg.swap_count)
-  local wallet_picker = random.build_weighted_picker(wallets, function(wallet)
-    return wallet.activity_weight
-  end)
+  local layout = wallet_layout(cfg)
+  local coverage_limit = math.min(layout.wallet_count, math.max(0, tonumber(cfg.swap_count) or 0))
+  local wallet_index_picker
+
+  local function ensure_wallet_index_picker()
+    if wallet_index_picker then
+      return wallet_index_picker
+    end
+
+    wallet_index_picker = build_weighted_wallet_index_picker(layout)
+    return wallet_index_picker
+  end
   local end_epoch = aligned_end_epoch(cfg)
   local start_epoch, _, total_candles = history_window(cfg, end_epoch)
   local history_span = math.max(1, end_epoch - start_epoch)
   local target_swaps = expected_swaps_for_shard(cfg)
 
-  for index = 1, target_swaps do
+  local function save_checkpoint(next_swap_index)
+    if not checkpoint_callback then
+      return
+    end
+
+    local current_rng_state = tonumber(rng.state) or 0
+    if last_checkpoint_index == next_swap_index and last_checkpoint_rng_state == current_rng_state then
+      return
+    end
+
+    local ok, err = pcall(checkpoint_callback, next_swap_index, current_rng_state)
+    if not ok then
+      local rendered_error = render_checkpoint_error(err)
+      local label = is_retryable_checkpoint_error(rendered_error) and "retryable" or "checkpoint"
+      io.stderr:write(string.format(
+        "WARN: ignored %s swap checkpoint failure for run-id=%s shard=%d next_swap_index=%d: %s\n",
+        label,
+        tostring(cfg.run_id),
+        tonumber(cfg.shard_id) or 0,
+        tonumber(next_swap_index) or 0,
+        rendered_error
+      ))
+      return
+    end
+    last_checkpoint_index = next_swap_index
+    last_checkpoint_rng_state = current_rng_state
+  end
+
+  if resume_index > target_swaps then
+    return 0
+  end
+
+  for index = resume_index, target_swaps do
     local pool = pool_picker(rng)
-    local wallet = wallet_coverage_sequence[index] or wallet_picker(rng)
+    local wallet
+    if index <= coverage_limit then
+      wallet = build_wallet(index, cfg, layout)
+    else
+      wallet = build_wallet(ensure_wallet_index_picker()(rng), cfg, layout)
+    end
     local progress = rng:uniform()
     local side = pick_trade_side(rng, wallet, pool, progress)
     local candle_index = math.max(1, math.min(total_candles, math.floor(progress * math.max(1, total_candles - 1)) + 1))
@@ -445,11 +555,13 @@ function M.seed_swaps(con, pools, cfg)
 
     if #batch >= cfg.insert_batch_size then
       flush_swap_batch(con, batch)
+      save_checkpoint(index + 1)
       batch = {}
     end
   end
 
   flush_swap_batch(con, batch)
+  save_checkpoint(target_swaps + 1)
   return inserted
 end
 
@@ -510,10 +622,19 @@ local function sample_unique_pools(state, count)
   return pools
 end
 
+local function select_active_pools(state, count)
+  local pools = {}
+  local target = math.min(math.max(0, tonumber(count) or 0), #state.pools)
+  for index = 1, target do
+    pools[#pools + 1] = state.pools[index]
+  end
+  return pools
+end
+
 local function load_pools_from_db(con, cfg)
   local result = con:query(
     "SELECT address, dex, price_usd, liquidity_usd, volume_24h, price_change_24h, txns_24h_buys, txns_24h_sells " ..
-    "FROM pools ORDER BY address LIMIT " .. tostring(cfg.pool_count)
+    "FROM pools ORDER BY volume_24h DESC, liquidity_usd DESC, address ASC LIMIT " .. tostring(cfg.pool_count)
   )
   if not result then
     return nil
@@ -651,12 +772,18 @@ function M.append_recent_swaps(con, cfg, state)
   return #batch
 end
 
-function M.append_recent_candles(con, cfg, state)
+function M.append_recent_candles(con, cfg, state, requested_pool_count)
   local interval_seconds = math.max(60, cfg.candle_interval_min * 60)
   local candle_epoch = os.time()
   local candle_start_epoch = candle_epoch - (candle_epoch % interval_seconds)
   local candle_start_epoch_ms = epoch.seconds_to_ms(candle_start_epoch)
-  local pools = sample_unique_pools(state, state.candle_batch_size)
+  local target_pool_count = math.max(1, tonumber(requested_pool_count) or state.candle_batch_size)
+  local pools
+  if target_pool_count > state.candle_batch_size then
+    pools = select_active_pools(state, target_pool_count)
+  else
+    pools = sample_unique_pools(state, target_pool_count)
+  end
   local values = {}
   local addresses = {}
 

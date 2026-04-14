@@ -9,6 +9,17 @@ local M = {}
 local sql_quote = sql_util.quote
 local sql_value = sql_util.value
 
+local function resolve_static_batch_size(cfg)
+  local requested = math.floor(tonumber((cfg or {}).insert_batch_size) or 500)
+  if requested < 1 then
+    requested = 1
+  end
+  if requested > 1000 then
+    requested = 1000
+  end
+  return requested
+end
+
 local function utc_datetime(offset_seconds)
   return os.date("!%Y-%m-%d %H:%M:%S", os.time() - (offset_seconds or 0))
 end
@@ -482,10 +493,31 @@ local function build_token_safety(tokens, pools)
   return safety_rows
 end
 
-local function insert_tokens(con, tokens)
-  for _, token in ipairs(tokens) do
+local function insert_rows_batched(con, table_name, columns, values_rows, batch_size)
+  if #values_rows == 0 then
+    return
+  end
+
+  for start_index = 1, #values_rows, batch_size do
+    local stop_index = math.min(start_index + batch_size - 1, #values_rows)
+    local batch = {}
+    for index = start_index, stop_index do
+      batch[#batch + 1] = values_rows[index]
+    end
     con:query(string.format(
-      "INSERT INTO tokens (address, name, symbol, decimals, logo_url, coingecko_id, created_at, search_popularity, category) VALUES (%s, %s, %s, %d, %s, %s, %s, %d, %s)",
+      "INSERT INTO %s (%s) VALUES %s",
+      table_name,
+      table.concat(columns, ", "),
+      table.concat(batch, ",")
+    ))
+  end
+end
+
+local function insert_tokens(con, tokens, batch_size)
+  local values_rows = {}
+  for _, token in ipairs(tokens) do
+    values_rows[#values_rows + 1] = string.format(
+      "(%s, %s, %s, %d, %s, %s, %s, %d, %s)",
       sql_quote(token.address),
       sql_quote(token.name),
       sql_quote(token.symbol),
@@ -495,14 +527,23 @@ local function insert_tokens(con, tokens)
       sql_quote(token.created_at),
       tonumber(token.search_popularity) or 0,
       sql_quote(token.category or token_category(token))
-    ))
+    )
   end
+
+  insert_rows_batched(
+    con,
+    "tokens",
+    {"address", "name", "symbol", "decimals", "logo_url", "coingecko_id", "created_at", "search_popularity", "category"},
+    values_rows,
+    batch_size
+  )
 end
 
-local function insert_pools(con, pools)
+local function insert_pools(con, pools, batch_size)
+  local values_rows = {}
   for _, pool in ipairs(pools) do
-    con:query(string.format(
-      "INSERT INTO pools (address, dex, token_base_symbol, token_base_address, token_quote_symbol, token_quote_address, price_usd, price_change_5m, price_change_1h, price_change_6h, price_change_24h, volume_5m, volume_1h, volume_6h, volume_24h, liquidity_usd, market_cap, fdv, txns_5m_buys, txns_5m_sells, txns_1h_buys, txns_1h_sells, txns_24h_buys, txns_24h_sells, pool_created_at, last_updated, pool_type) VALUES (%s, %s, %s, %s, %s, %s, %.10f, %.4f, %.4f, %.4f, %.4f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %d, %d, %d, %d, %d, %d, %s, %s, %s)",
+    values_rows[#values_rows + 1] = string.format(
+      "(%s, %s, %s, %s, %s, %s, %.10f, %.4f, %.4f, %.4f, %.4f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %d, %d, %d, %d, %d, %d, %s, %s, %s)",
       sql_quote(pool.address),
       sql_value(pool.dex),
       sql_value(pool.token_base_symbol),
@@ -530,14 +571,23 @@ local function insert_pools(con, pools)
       sql_value(pool.pool_created_at),
       sql_value(pool.last_updated),
       sql_value(pool.pool_type or "AMM")
-    ))
+    )
   end
+
+  insert_rows_batched(
+    con,
+    "pools",
+    {"address", "dex", "token_base_symbol", "token_base_address", "token_quote_symbol", "token_quote_address", "price_usd", "price_change_5m", "price_change_1h", "price_change_6h", "price_change_24h", "volume_5m", "volume_1h", "volume_6h", "volume_24h", "liquidity_usd", "market_cap", "fdv", "txns_5m_buys", "txns_5m_sells", "txns_1h_buys", "txns_1h_sells", "txns_24h_buys", "txns_24h_sells", "pool_created_at", "last_updated", "pool_type"},
+    values_rows,
+    batch_size
+  )
 end
 
-local function insert_token_safety(con, safety_rows)
+local function insert_token_safety(con, safety_rows, batch_size)
+  local values_rows = {}
   for _, row in ipairs(safety_rows) do
-    con:query(string.format(
-      "INSERT INTO token_safety (token_address, holder_count, is_mintable, is_freezable, top10_holder_pct, updated_at, is_verified, is_lp_burned, lp_locked, risk_score) VALUES (%s, %d, %d, %d, %.2f, %s, %d, %d, %d, %d)",
+    values_rows[#values_rows + 1] = string.format(
+      "(%s, %d, %d, %d, %.2f, %s, %d, %d, %d, %d)",
       sql_quote(row.token_address),
       tonumber(row.holder_count) or 0,
       tonumber(row.is_mintable) or 0,
@@ -548,8 +598,16 @@ local function insert_token_safety(con, safety_rows)
       tonumber(row.is_lp_burned) or 0,
       tonumber(row.lp_locked) or 0,
       tonumber(row.risk_score) or 0
-    ))
+    )
   end
+
+  insert_rows_batched(
+    con,
+    "token_safety",
+    {"token_address", "holder_count", "is_mintable", "is_freezable", "top10_holder_pct", "updated_at", "is_verified", "is_lp_burned", "lp_locked", "risk_score"},
+    values_rows,
+    batch_size
+  )
 end
 
 function M.seed(con, cfg)
@@ -562,14 +620,15 @@ function M.seed(con, cfg)
   local tokens = built.tokens
   local pools = built.pools
   local safety_rows = build_token_safety(tokens, pools)
+  local batch_size = resolve_static_batch_size(cfg)
 
   con:query("DELETE FROM token_safety")
   con:query("DELETE FROM pools")
   con:query("DELETE FROM tokens")
 
-  insert_tokens(con, tokens)
-  insert_pools(con, pools)
-  insert_token_safety(con, safety_rows)
+  insert_tokens(con, tokens, batch_size)
+  insert_pools(con, pools, batch_size)
+  insert_token_safety(con, safety_rows, batch_size)
 
   return {
     tokens = tokens,

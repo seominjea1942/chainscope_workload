@@ -65,18 +65,7 @@ local function detect_live_vector_support(con)
   if not (major > 8 or (major == 8 and minor >= 4)) then
     return false
   end
-
-  local tiflash_count_ok, tiflash_count = pcall(function()
-    return tonumber(
-      con:query_row("SELECT COUNT(*) FROM information_schema.CLUSTER_INFO WHERE LOWER(TYPE) LIKE 'tiflash%%'")
-    ) or 0
-  end)
-
-  if not tiflash_count_ok then
-    return false
-  end
-
-  return tiflash_count > 0
+  return true
 end
 
 local function resolved_sql(con, root, cfg)

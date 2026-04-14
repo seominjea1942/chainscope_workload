@@ -67,6 +67,29 @@ end
 
 local sorted_copy = sql_util.sorted_copy
 
+local function fallback_epoch_ms(ctx)
+  local resolved = math.max(
+    tonumber((ctx or {}).price_history_latest_timestamp) or 0,
+    tonumber((ctx or {}).swap_latest_timestamp) or 0,
+    tonumber((ctx or {}).reference_timestamp) or 0
+  )
+  if resolved > 0 then
+    return resolved
+  end
+  return epoch.seconds_to_ms(os.time()) or 0
+end
+
+local function resolve_static_batch_size(ctx)
+  local requested = math.floor(tonumber((ctx or {}).insert_batch_size) or 500)
+  if requested < 1 then
+    requested = 1
+  end
+  if requested > 1000 then
+    requested = 1000
+  end
+  return requested
+end
+
 local function token_seed(token, index)
   return stable_hash(string.format("%s:%s:%s:%s", token.address or index, token.symbol or "", token.name or "", index))
 end
@@ -100,6 +123,14 @@ local function history_by_pool(price_history)
     end)
   end
 
+  return grouped
+end
+
+local function summary_by_pool(price_history_summary)
+  local grouped = {}
+  for _, summary in ipairs(price_history_summary or {}) do
+    grouped[summary.pool_address] = summary
+  end
   return grouped
 end
 
@@ -282,32 +313,103 @@ function M.build_pattern_shape_embeddings(pools, price_history, cfg)
   return rows
 end
 
-local function insert_rows(con, table_name, columns, rows, timestamp_columns)
+function M.build_pattern_shape_embeddings_from_summary(pools, price_history_summary, cfg)
+  local dim = tonumber((cfg or {}).shape_embedding_dim) or 32
+  local grouped = summary_by_pool(price_history_summary)
+  local fallback_timestamp = fallback_epoch_ms(cfg)
+  local rows = {}
+
+  for index, pool in ipairs(sorted_copy(pools, "address")) do
+    local summary = grouped[pool.address] or {}
+    local candle_count = tonumber(summary.candle_count) or 0
+    local latest_close = summary.latest_close
+    local latest_volume = summary.latest_volume
+    local seed = stable_hash(string.format(
+      "%s:%s:%s:%s:%s:%s",
+      pool.address or index,
+      tostring(candle_count),
+      tostring(latest_close or pool.price_usd or 0),
+      tostring(latest_volume or pool.volume_24h or 0),
+      tostring(pool.price_change_24h or 0),
+      tostring(tonumber(summary.volatility) or 0)
+    ))
+    rows[#rows + 1] = {
+      pool_address = pool.address,
+      token_base_symbol = pool.token_base_symbol,
+      token_quote_symbol = pool.token_quote_symbol,
+      pair_name = string.format("%s/%s", pool.token_base_symbol or "BASE", pool.token_quote_symbol or "QUOTE"),
+      dex = pool.dex or "unknown",
+      embedding = M.embedding_literal(dim, seed),
+      volume_24h = tonumber(pool.volume_24h) or 0,
+      liquidity_usd = tonumber(pool.liquidity_usd) or 0,
+      price_usd = tonumber(pool.price_usd) or 0,
+      price_change_24h = tonumber(pool.price_change_24h) or 0,
+      ohlcv_source = "sysbench",
+      candle_count = candle_count,
+      updated_at = candle_count > 0 and (tonumber(summary.latest_timestamp) or fallback_timestamp) or fallback_timestamp,
+    }
+  end
+
+  return rows
+end
+
+local function insert_rows(con, table_name, columns, rows, timestamp_columns, batch_size)
   if #rows == 0 then
     return 0
   end
 
-  local values_sql = {}
-  for _, row in ipairs(rows) do
-    local parts = {}
-    for _, column in ipairs(columns) do
-      local value = row[column]
-      if timestamp_columns and timestamp_columns[column] then
-        value = epoch.epoch_ms_to_datetime(value)
+  for start_index = 1, #rows, batch_size do
+    local stop_index = math.min(start_index + batch_size - 1, #rows)
+    local values_sql = {}
+    for index = start_index, stop_index do
+      local row = rows[index]
+      local parts = {}
+      for _, column in ipairs(columns) do
+        local value = row[column]
+        if timestamp_columns and timestamp_columns[column] then
+          value = epoch.epoch_ms_to_datetime(value)
+        end
+        parts[#parts + 1] = sql_value(value)
       end
-      parts[#parts + 1] = sql_value(value)
+      values_sql[#values_sql + 1] = "(" .. table.concat(parts, ", ") .. ")"
     end
-    values_sql[#values_sql + 1] = "(" .. table.concat(parts, ", ") .. ")"
+
+    con:query(
+      string.format(
+        "INSERT INTO %s (%s) VALUES %s",
+        table_name,
+        table.concat(columns, ", "),
+        table.concat(values_sql, ",")
+      )
+    )
   end
 
-  con:query(
-    string.format(
-      "INSERT INTO %s (%s) VALUES %s",
-      table_name,
-      table.concat(columns, ", "),
-      table.concat(values_sql, ",")
-    )
-  )
+  return #rows
+end
+
+local function update_token_embeddings(con, rows, batch_size)
+  if #rows == 0 then
+    return 0
+  end
+
+  for start_index = 1, #rows, batch_size do
+    local stop_index = math.min(start_index + batch_size - 1, #rows)
+    local cases = {}
+    local addresses = {}
+
+    for index = start_index, stop_index do
+      local row = rows[index]
+      local address = sql_quote(row.address)
+      cases[#cases + 1] = string.format("WHEN %s THEN %s", address, sql_quote(row.embedding))
+      addresses[#addresses + 1] = address
+    end
+
+    con:query(string.format(
+      "UPDATE tokens SET embedding = CASE address %s END WHERE address IN (%s)",
+      table.concat(cases, " "),
+      table.concat(addresses, ", ")
+    ))
+  end
 
   return #rows
 end
@@ -316,28 +418,25 @@ function M.seed_static(con, ctx)
   ctx = ctx or {}
   local tokens = ctx.tokens or {}
   local pools = ctx.pools or {}
+  local batch_size = resolve_static_batch_size(ctx)
 
   local token_embeddings = resolve_token_embeddings(tokens, ctx)
   local pattern_embeddings = M.build_pattern_embeddings(pools, ctx)
 
   con:query("DELETE FROM pattern_embeddings")
 
-  for _, row in ipairs(token_embeddings) do
-    con:query(string.format(
-      "UPDATE tokens SET embedding = %s WHERE address = %s",
-      sql_quote(row.embedding),
-      sql_quote(row.address)
-    ))
-  end
+  local token_count = update_token_embeddings(con, token_embeddings, batch_size)
 
   local pattern_count = insert_rows(
     con,
     "pattern_embeddings",
     {"pool_address", "token_base_address", "token_base_symbol", "token_quote_symbol", "pair_name", "dex", "chain", "embedding", "volume_24h", "liquidity_usd", "market_cap", "price_usd", "price_change_5m", "price_change_1h", "price_change_6h", "price_change_24h"},
-    pattern_embeddings
+    pattern_embeddings,
+    nil,
+    batch_size
   )
   return {
-    tokens = #token_embeddings,
+    tokens = token_count,
     pattern_embeddings = pattern_count,
     pattern_shape_embeddings = 0,
   }
@@ -346,8 +445,15 @@ end
 function M.seed_dynamic(con, ctx)
   ctx = ctx or {}
   local pools = ctx.pools or {}
-  local price_history = ctx.price_history or {}
-  local pattern_shape_embeddings = M.build_pattern_shape_embeddings(pools, price_history, ctx)
+  local batch_size = resolve_static_batch_size(ctx)
+  local pattern_shape_embeddings
+
+  if ctx.price_history_summary then
+    pattern_shape_embeddings = M.build_pattern_shape_embeddings_from_summary(pools, ctx.price_history_summary, ctx)
+  else
+    local price_history = ctx.price_history or {}
+    pattern_shape_embeddings = M.build_pattern_shape_embeddings(pools, price_history, ctx)
+  end
 
   con:query("DELETE FROM pattern_shape_embeddings")
 
@@ -356,7 +462,8 @@ function M.seed_dynamic(con, ctx)
     "pattern_shape_embeddings",
     {"pool_address", "token_base_symbol", "token_quote_symbol", "pair_name", "dex", "embedding", "volume_24h", "liquidity_usd", "price_usd", "price_change_24h", "ohlcv_source", "candle_count", "updated_at"},
     pattern_shape_embeddings,
-    {updated_at = true}
+    {updated_at = true},
+    batch_size
   )
 
   return {

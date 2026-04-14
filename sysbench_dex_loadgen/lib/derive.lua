@@ -3,6 +3,9 @@ local sql_util = require("sql_util")
 local M = {}
 local epoch = require("epoch")
 local sql_value = sql_util.value
+local sql_quote = sql_util.quote
+local BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+local WALLET_PROFILE_BUCKET_PREFIX_LENGTH = 2
 
 local function fetch_rows(con, sql, columns, numeric_columns)
   local result = con:query(sql)
@@ -55,6 +58,122 @@ local function copy_and_sort(rows, comparator)
   end
   table.sort(out, comparator)
   return out
+end
+
+local function wallet_profile_run_id(cfg)
+  if cfg and cfg.run_id and cfg.run_id ~= "" then
+    return tostring(cfg.run_id)
+  end
+  return string.format("%s-materialize", tostring((cfg or {}).profile or "run"))
+end
+
+local function wallet_profile_bucket_prefixes(prefix_length)
+  local prefixes = { "" }
+
+  for _ = 1, math.max(1, tonumber(prefix_length) or WALLET_PROFILE_BUCKET_PREFIX_LENGTH) do
+    local next_prefixes = {}
+    for _, prefix in ipairs(prefixes) do
+      for alphabet_index = 1, #BASE58_ALPHABET do
+        next_prefixes[#next_prefixes + 1] =
+          prefix .. BASE58_ALPHABET:sub(alphabet_index, alphabet_index)
+      end
+    end
+    prefixes = next_prefixes
+  end
+
+  return prefixes
+end
+
+local function wallet_profile_bucket_checkpoint_count(con, cfg)
+  return tonumber(con:query_row(string.format(
+    "SELECT COUNT(*) FROM prepare_wallet_profile_bucket_checkpoints WHERE run_id = %s",
+    sql_quote(wallet_profile_run_id(cfg))
+  ))) or 0
+end
+
+local function wallet_profile_stage_row_count(con)
+  return tonumber(con:query_row("SELECT COUNT(*) FROM prepare_wallet_profile_stage")) or 0
+end
+
+local function clear_wallet_profile_bucket_checkpoints(con, cfg)
+  con:query(string.format(
+    "DELETE FROM prepare_wallet_profile_bucket_checkpoints WHERE run_id = %s",
+    sql_quote(wallet_profile_run_id(cfg))
+  ))
+end
+
+local function load_completed_wallet_profile_buckets(con, cfg)
+  local completed = {}
+  local result = con:query(string.format([[
+    SELECT prefix, status
+    FROM prepare_wallet_profile_bucket_checkpoints
+    WHERE run_id = %s
+  ]], sql_quote(wallet_profile_run_id(cfg))))
+  if not result then
+    return completed
+  end
+
+  if result.nrows ~= nil then
+    for _ = 1, tonumber(result.nrows) or 0 do
+      local row = result:fetch_row()
+      if not row then
+        break
+      end
+      if tostring(row[2] or "") == "completed" then
+        completed[tostring(row[1] or "")] = true
+      end
+    end
+    return completed
+  end
+
+  while true do
+    local row = result:fetch_row()
+    if not row then
+      break
+    end
+    if tostring(row[2] or "") == "completed" then
+      completed[tostring(row[1] or "")] = true
+    end
+  end
+
+  return completed
+end
+
+local function save_wallet_profile_bucket_checkpoint(con, cfg, prefix, status)
+  con:query(string.format([[
+    REPLACE INTO prepare_wallet_profile_bucket_checkpoints (run_id, prefix, status)
+    VALUES (%s, %s, %s)
+  ]],
+    sql_quote(wallet_profile_run_id(cfg)),
+    sql_quote(tostring(prefix or "")),
+    sql_quote(tostring(status or "completed"))
+  ))
+end
+
+local function seed_wallet_profile_stage_prefix(con, prefix)
+  local like_pattern = sql_quote(tostring(prefix or "") .. "%")
+  local sql = string.format([[
+    REPLACE INTO prepare_wallet_profile_stage
+      (address, total_volume, trade_count, buy_count, sell_count,
+       pools_traded, avg_trade_size, first_seen, last_seen)
+    SELECT /*+ STREAM_AGG() */
+      st.trader_wallet AS address,
+      ROUND(SUM(st.usd_value), 2) AS total_volume,
+      COUNT(*) AS trade_count,
+      SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count,
+      SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count,
+      COUNT(DISTINCT st.pool_address) AS pools_traded,
+      ROUND(AVG(st.usd_value), 2) AS avg_trade_size,
+      MIN(st.timestamp) AS first_seen,
+      MAX(st.timestamp) AS last_seen
+    FROM swap_transactions st USE INDEX (idx_trader)
+    WHERE st.trader_wallet IS NOT NULL
+      AND st.trader_wallet <> ''
+      AND st.trader_wallet LIKE %s
+    GROUP BY st.trader_wallet
+  ]], like_pattern)
+
+  con:query(sql)
 end
 
 local function filter_rows(rows, predicate)
@@ -186,8 +305,80 @@ local function flush_event_batch(con, batch)
   )
 end
 
+local POOL_STATS_UPSERT_SQL = [[
+  REPLACE INTO pool_stats_live
+    (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
+  SELECT
+    p.address AS pool_address,
+    COALESCE(agg.txn_count_24h, 0) AS txn_count_24h,
+    COALESCE(agg.unique_traders_24h, 0) AS unique_traders_24h,
+    COALESCE(agg.buy_count_24h, 0) AS buy_count_24h,
+    COALESCE(agg.sell_count_24h, 0) AS sell_count_24h,
+    CASE
+      WHEN COALESCE(agg.sell_count_24h, 0) = 0 THEN COALESCE(agg.buy_count_24h, 0)
+      ELSE ROUND(agg.buy_count_24h / agg.sell_count_24h, 4)
+    END AS buy_sell_ratio,
+    UTC_TIMESTAMP() AS updated_at
+  FROM pools p
+  LEFT JOIN (
+    SELECT
+      st.pool_address,
+      COUNT(*) AS txn_count_24h,
+      COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
+      SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
+      SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h
+    FROM swap_transactions st
+    WHERE st.timestamp >= COALESCE(
+      (SELECT MAX(timestamp) FROM swap_transactions),
+      0
+    ) - 86400000
+    GROUP BY st.pool_address
+  ) agg
+    ON agg.pool_address = p.address
+]]
+
 function M.seed_wallet_profiles(con, cfg)
   con:query("DELETE FROM wallet_profiles")
+
+  con:query([[
+    CREATE TABLE IF NOT EXISTS prepare_wallet_profile_stage (
+      `address` varchar(64) NOT NULL,
+      `total_volume` decimal(20,2) DEFAULT NULL,
+      `trade_count` bigint DEFAULT NULL,
+      `buy_count` bigint DEFAULT NULL,
+      `sell_count` bigint DEFAULT NULL,
+      `pools_traded` int DEFAULT NULL,
+      `avg_trade_size` decimal(16,2) DEFAULT NULL,
+      `first_seen` bigint DEFAULT NULL,
+      `last_seen` bigint DEFAULT NULL,
+      PRIMARY KEY (`address`),
+      KEY `idx_volume` (`total_volume`),
+      KEY `idx_trade_count` (`trade_count`)
+    )
+  ]])
+  con:query([[
+    CREATE TABLE IF NOT EXISTS prepare_wallet_profile_bucket_checkpoints (
+      `run_id` varchar(64) NOT NULL,
+      `prefix` varchar(8) NOT NULL,
+      `status` varchar(16) NOT NULL,
+      `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (`run_id`, `prefix`)
+    )
+  ]])
+
+  local checkpoint_count = wallet_profile_bucket_checkpoint_count(con, cfg)
+  if checkpoint_count == 0 or wallet_profile_stage_row_count(con) == 0 then
+    con:query("DELETE FROM prepare_wallet_profile_stage")
+    clear_wallet_profile_bucket_checkpoints(con, cfg)
+  end
+
+  local completed_buckets = load_completed_wallet_profile_buckets(con, cfg)
+  for _, prefix in ipairs(wallet_profile_bucket_prefixes(WALLET_PROFILE_BUCKET_PREFIX_LENGTH)) do
+    if not completed_buckets[prefix] then
+      seed_wallet_profile_stage_prefix(con, prefix)
+      save_wallet_profile_bucket_checkpoint(con, cfg, prefix, "completed")
+    end
+  end
 
   con:query(string.format([[
     REPLACE INTO wallet_profiles
@@ -210,21 +401,7 @@ function M.seed_wallet_profiles(con, cfg)
       ranked.avg_trade_size,
       ranked.first_seen,
       ranked.last_seen
-    FROM (
-      SELECT
-        st.trader_wallet AS address,
-        ROUND(SUM(st.usd_value), 2) AS total_volume,
-        COUNT(*) AS trade_count,
-        SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count,
-        SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count,
-        COUNT(DISTINCT st.pool_address) AS pools_traded,
-        ROUND(AVG(st.usd_value), 2) AS avg_trade_size,
-        MIN(st.timestamp) AS first_seen,
-        MAX(st.timestamp) AS last_seen
-      FROM swap_transactions st
-      WHERE st.trader_wallet IS NOT NULL AND st.trader_wallet <> ''
-      GROUP BY st.trader_wallet
-    ) ranked
+    FROM prepare_wallet_profile_stage ranked
     ORDER BY ranked.total_volume DESC, ranked.trade_count DESC
     LIMIT %d
   ]], cfg.wallet_count))
@@ -234,40 +411,14 @@ end
 
 function M.seed_pool_stats(con)
   con:query("DELETE FROM pool_stats_live")
-
-  con:query([[
-    REPLACE INTO pool_stats_live
-      (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
-    SELECT
-      p.address AS pool_address,
-      COALESCE(agg.txn_count_24h, 0) AS txn_count_24h,
-      COALESCE(agg.unique_traders_24h, 0) AS unique_traders_24h,
-      COALESCE(agg.buy_count_24h, 0) AS buy_count_24h,
-      COALESCE(agg.sell_count_24h, 0) AS sell_count_24h,
-      CASE
-        WHEN COALESCE(agg.sell_count_24h, 0) = 0 THEN COALESCE(agg.buy_count_24h, 0)
-        ELSE ROUND(agg.buy_count_24h / agg.sell_count_24h, 4)
-      END AS buy_sell_ratio,
-      UTC_TIMESTAMP() AS updated_at
-    FROM pools p
-    LEFT JOIN (
-      SELECT
-        st.pool_address,
-        COUNT(*) AS txn_count_24h,
-        COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
-        SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
-        SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h
-      FROM swap_transactions st
-      WHERE st.timestamp >= COALESCE(
-        (SELECT MAX(timestamp) FROM swap_transactions),
-        0
-      ) - 86400000
-      GROUP BY st.pool_address
-    ) agg
-      ON agg.pool_address = p.address
-  ]])
+  con:query(POOL_STATS_UPSERT_SQL)
 
   return con:query_row("SELECT COUNT(*) FROM pool_stats_live")
+end
+
+function M.upsert_live_pool_stats(con)
+  con:query(POOL_STATS_UPSERT_SQL)
+  return tonumber(con:query_row("SELECT COUNT(*) FROM pool_stats_live")) or 0
 end
 
 function M.seed_events(con, cfg)
@@ -562,6 +713,162 @@ function M.seed_events(con, cfg)
   flush_event_batch(con, batch)
 
   return #events
+end
+
+function M.append_live_events(con, cfg, _, event_count)
+  event_count = tonumber(event_count) or 0
+  if event_count <= 0 then
+    return 0
+  end
+
+  local swaps = fetch_rows(
+    con,
+    string.format([[
+      SELECT
+        st.timestamp,
+        st.pool_address,
+        st.dex,
+        st.trader_wallet,
+        st.usd_value,
+        st.side,
+        wp.label,
+        p.token_base_symbol,
+        p.token_quote_symbol,
+        p.liquidity_usd
+      FROM swap_transactions st
+      LEFT JOIN wallet_profiles wp ON wp.address = st.trader_wallet
+      LEFT JOIN pools p ON p.address = st.pool_address
+      ORDER BY st.timestamp DESC
+      LIMIT %d
+    ]], math.max(32, event_count * 8)),
+    {
+      "timestamp",
+      "pool_address",
+      "dex",
+      "trader_wallet",
+      "usd_value",
+      "side",
+      "label",
+      "token_base_symbol",
+      "token_quote_symbol",
+      "liquidity_usd",
+    },
+    {
+      timestamp = true,
+      usd_value = true,
+      liquidity_usd = true,
+    }
+  )
+
+  local pools = fetch_rows(
+    con,
+    string.format([[
+      SELECT
+        address,
+        dex,
+        token_base_symbol,
+        token_quote_symbol,
+        liquidity_usd,
+        volume_24h
+      FROM pools
+      ORDER BY volume_24h DESC, liquidity_usd DESC
+      LIMIT %d
+    ]], math.max(16, event_count)),
+    {
+      "address",
+      "dex",
+      "token_base_symbol",
+      "token_quote_symbol",
+      "liquidity_usd",
+      "volume_24h",
+    },
+    {
+      liquidity_usd = true,
+      volume_24h = true,
+    }
+  )
+
+  if #swaps == 0 and #pools == 0 then
+    return 0
+  end
+
+  local batch = {}
+  local inserted = 0
+  for ordinal = 1, event_count do
+    local event
+    if (#pools > 0) and ((#swaps == 0) or ((ordinal % 5) == 0)) then
+      local pool = pools[((ordinal - 1) % #pools) + 1]
+      local event_type = ((ordinal % 2) == 0) and "liquidity_add" or "new_pool"
+      event = {
+        event_type = event_type,
+        severity = event_type == "new_pool" and "medium" or "low",
+        description = build_pool_description(event_type, pool, ordinal),
+        timestamp = epoch.seconds_to_ms(os.time()) + ordinal,
+        pool_address = pool.address,
+        dex = pool.dex,
+        trader_wallet = nil,
+        usd_value = tonumber(pool.liquidity_usd) or 0,
+      }
+    else
+      local row = swaps[((ordinal - 1) % math.max(1, #swaps)) + 1]
+      local event_type = "swap"
+      local severity = "low"
+      local amount = tonumber(row.usd_value) or 0
+      if amount >= 2000 then
+        event_type = "whale"
+        severity = "high"
+      elseif amount >= 500 then
+        event_type = "large_trade"
+        severity = "medium"
+      elseif tostring(row.label or "") == "smart_money" then
+        event_type = "smart_money"
+        severity = "medium"
+      end
+      event = {
+        event_type = event_type,
+        severity = severity,
+        description = build_swap_description(event_type, row, ordinal),
+        timestamp = (epoch.normalize_epoch_ms(row.timestamp) or epoch.seconds_to_ms(os.time())) + ordinal,
+        pool_address = row.pool_address,
+        dex = row.dex,
+        trader_wallet = row.trader_wallet,
+        usd_value = amount,
+      }
+    end
+
+    batch[#batch + 1] = string.format(
+      "(%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP())",
+      sql_value(event.event_type),
+      sql_value(event.severity),
+      sql_value(event.description),
+      sql_value(event.timestamp),
+      sql_value(event.pool_address),
+      sql_value(event.dex),
+      sql_value(event.trader_wallet),
+      sql_value(event.usd_value)
+    )
+    inserted = inserted + 1
+  end
+
+  flush_event_batch(con, batch)
+  return inserted
+end
+
+function M.prune_swap_retention(con, cfg, excess_count)
+  local requested_count = math.max(0, tonumber(excess_count) or 0)
+  local max_batch_size = math.max(1, tonumber((cfg or {}).live_swap_retention_delete_batch_size) or 50000)
+  local delete_batch_size = math.min(requested_count, max_batch_size)
+  if delete_batch_size <= 0 then
+    return 0
+  end
+
+  con:query(string.format([[
+    DELETE FROM swap_transactions
+    ORDER BY timestamp ASC, generation_key ASC
+    LIMIT %d
+  ]], delete_batch_size))
+
+  return delete_batch_size
 end
 
 function M.refresh_live_tables(con, cfg)

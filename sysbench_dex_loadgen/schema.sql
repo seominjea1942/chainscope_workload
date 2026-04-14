@@ -128,6 +128,29 @@ CREATE TABLE IF NOT EXISTS wallet_profiles (
   KEY `idx_volume` (`total_volume`)
 );
 
+CREATE TABLE IF NOT EXISTS prepare_wallet_profile_stage (
+  `address` varchar(64) NOT NULL,
+  `total_volume` decimal(20,2) DEFAULT NULL,
+  `trade_count` bigint DEFAULT NULL,
+  `buy_count` bigint DEFAULT NULL,
+  `sell_count` bigint DEFAULT NULL,
+  `pools_traded` int DEFAULT NULL,
+  `avg_trade_size` decimal(16,2) DEFAULT NULL,
+  `first_seen` bigint DEFAULT NULL,
+  `last_seen` bigint DEFAULT NULL,
+  PRIMARY KEY (`address`),
+  KEY `idx_volume` (`total_volume`),
+  KEY `idx_trade_count` (`trade_count`)
+);
+
+CREATE TABLE IF NOT EXISTS prepare_wallet_profile_bucket_checkpoints (
+  `run_id` varchar(64) NOT NULL,
+  `prefix` varchar(8) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`, `prefix`)
+);
+
 CREATE TABLE IF NOT EXISTS pool_stats_live (
   `pool_address` varchar(64) NOT NULL,
   `txn_count_24h` int DEFAULT 0,
@@ -267,4 +290,23 @@ CREATE TABLE IF NOT EXISTS prepare_shard_progress (
   `status` varchar(16) NOT NULL,
   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`run_id`, `shard_id`, `phase`)
+);
+
+CREATE TABLE IF NOT EXISTS prepare_shard_checkpoints (
+  `run_id` varchar(64) NOT NULL,
+  `shard_id` int NOT NULL,
+  `phase` varchar(32) NOT NULL,
+  `stage` varchar(32) NOT NULL,
+  `next_swap_index` bigint NOT NULL DEFAULT 1,
+  `rng_state` bigint NOT NULL DEFAULT 0,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`, `shard_id`, `phase`, `stage`)
+);
+
+CREATE TABLE IF NOT EXISTS prepare_materialize_checkpoints (
+  `run_id` varchar(64) NOT NULL,
+  `stage` varchar(32) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`, `stage`)
 );

@@ -1,4 +1,5 @@
 local dataset_guardrails = require("dataset_guardrails")
+local random = require("random")
 local reference = require("reference")
 local synthetic_identity = require("synthetic_identity")
 local trade_shape = require("trade_shape")
@@ -17,6 +18,14 @@ local function clamp(value, min_value, max_value)
     return max_value
   end
   return value
+end
+
+local function stable_hash(text)
+  local hash = 0
+  for index = 1, #text do
+    hash = (hash * 131 + text:byte(index)) % 2147483647
+  end
+  return hash
 end
 
 local function parse_boolean_like(value)
@@ -75,6 +84,160 @@ local function token_decimals(token)
   return 9
 end
 
+local function rng_for(namespace, ordinal, cfg, salt)
+  local configured_seed = tonumber(cfg and cfg.seed) or 0
+  local key = string.format(
+    "%s:%s:%s:%s",
+    tostring(namespace or "rng"),
+    tostring(ordinal or ""),
+    tostring(salt or ""),
+    tostring(configured_seed)
+  )
+  return random.new(math.max(stable_hash(key), 1))
+end
+
+local function weighted_choice(rng, choices)
+  local total = 0
+  for _, choice in ipairs(choices) do
+    total = total + (tonumber(choice.weight) or 0)
+  end
+
+  local target = rng:uniform() * total
+  local running = 0
+  for _, choice in ipairs(choices) do
+    running = running + (tonumber(choice.weight) or 0)
+    if target <= running then
+      return choice
+    end
+  end
+
+  return choices[#choices]
+end
+
+local function log_uniform(rng, min_value, max_value)
+  return math.exp(math.log(min_value) + (rng:uniform() * (math.log(max_value) - math.log(min_value))))
+end
+
+local function round_metric(value, decimals)
+  local factor = 10 ^ (tonumber(decimals) or 2)
+  return math.floor((tonumber(value) or 0) * factor + 0.5) / factor
+end
+
+local function round_price(value)
+  local numeric = tonumber(value) or dataset_guardrails.MIN_POOL_PRICE_USD
+  if numeric >= 100 then
+    return round_metric(numeric, 2)
+  end
+  if numeric >= 1 then
+    return round_metric(numeric, 4)
+  end
+  if numeric >= 0.01 then
+    return round_metric(numeric, 6)
+  end
+  return round_metric(numeric, 8)
+end
+
+local function price_band_for_value(price_usd)
+  local numeric = tonumber(price_usd) or 0
+  if numeric <= 0.01 then
+    return "micro"
+  end
+  if numeric <= 1 then
+    return "low"
+  end
+  if numeric <= 20 then
+    return "mid"
+  end
+  return "high"
+end
+
+local function default_logo_url(symbol, address)
+  local seed = tostring(symbol or address or "token")
+  seed = seed:gsub("%s+", "-")
+  seed = seed:gsub("[^%w%-_]", "")
+  if seed == "" then
+    seed = "token"
+  end
+  return string.format("https://api.dicebear.com/7.x/identicon/svg?seed=%s", seed)
+end
+
+local function assign_logo_url(token)
+  if token.logo_url and token.logo_url ~= "" then
+    return token.logo_url
+  end
+  return default_logo_url(token.symbol, token.address)
+end
+
+local function synthetic_token_price_seed(index, cfg)
+  local rng = rng_for("token-price", index, cfg)
+  local bucket = weighted_choice(rng, {
+    {weight = 0.60, band = "micro", min = 0.0001, max = 0.01},
+    {weight = 0.25, band = "low", min = 0.01, max = 1.0},
+    {weight = 0.10, band = "mid", min = 1.0, max = 20.0},
+    {weight = 0.05, band = "high", min = 20.0, max = 200.0},
+  })
+
+  return round_price(log_uniform(rng, bucket.min, bucket.max)), bucket.band
+end
+
+local function circulating_supply_for_band(price_band, token_seed, cfg)
+  local rng = rng_for("token-supply", token_seed, cfg, price_band)
+  local range
+
+  if price_band == "micro" then
+    range = {min = 5e8, max = 5e12}
+  elseif price_band == "low" then
+    range = {min = 1e7, max = 2e10}
+  elseif price_band == "mid" then
+    range = {min = 5e6, max = 2e9}
+  else
+    range = {min = 1e6, max = 5e8}
+  end
+
+  return math.floor(log_uniform(rng, range.min, range.max))
+end
+
+local function partition_quote_tokens(quote_tokens)
+  local groups = {
+    stable = {},
+    majors = {},
+    other = {},
+  }
+
+  for _, token in ipairs(quote_tokens or {}) do
+    local price_usd = tonumber(token.price_seed_usd) or 0
+    if price_usd >= 0.95 and price_usd <= 1.05 then
+      groups.stable[#groups.stable + 1] = token
+    elseif token.symbol == "SOL" or (price_usd >= 20 and price_usd <= 500) then
+      groups.majors[#groups.majors + 1] = token
+    else
+      groups.other[#groups.other + 1] = token
+    end
+  end
+
+  return groups
+end
+
+local function choose_quote_token(index, quote_groups, cfg)
+  local rng = rng_for("quote-token", index, cfg)
+  local roll = rng:uniform()
+  local bucket = nil
+
+  if roll < 0.78 and #quote_groups.stable > 0 then
+    bucket = quote_groups.stable
+  elseif roll < 0.93 and #quote_groups.majors > 0 then
+    bucket = quote_groups.majors
+  elseif #quote_groups.other > 0 then
+    bucket = quote_groups.other
+  elseif #quote_groups.majors > 0 then
+    bucket = quote_groups.majors
+  else
+    bucket = quote_groups.stable
+  end
+
+  return bucket[rng:integer(1, #bucket)]
+end
+
 local function build_static_tokens()
   local tokens = {}
 
@@ -106,11 +269,13 @@ end
 local function normalize_imported_tokens(imported_tokens)
   local tokens = {}
 
-  for _, token in ipairs(imported_tokens or {}) do
+  for index, token in ipairs(imported_tokens or {}) do
     local snapshot_at = db_datetime_from_snapshot(token.snapshot_at)
     local is_quote = parse_boolean_like(token.is_quote) and 1 or 0
-    local tier = token.tier or (is_quote == 1 and "head" or "mid")
-    tokens[#tokens + 1] = {
+    local tier = token.tier or (is_quote == 1 and "head" or tier_for_index(index, math.max(1, #(imported_tokens or {}))))
+    local price_seed_usd = dataset_guardrails.normalize_price_usd(tonumber(token.price_seed_usd) or 1.0, 0.01)
+    local price_band = price_band_for_value(price_seed_usd)
+    local normalized = {
       address = token.address,
       name = token.name,
       symbol = token.symbol,
@@ -122,26 +287,22 @@ local function normalize_imported_tokens(imported_tokens)
       category = token.category or (is_quote == 1 and "quote" or "token"),
       tier = tier,
       is_quote = is_quote,
-      price_seed_usd = tonumber(token.price_seed_usd) or 1.0,
+      price_seed_usd = price_seed_usd,
+      price_band = price_band,
+      circulating_supply = circulating_supply_for_band(price_band, token.address or token.symbol or index),
       imported = true,
     }
+    normalized.logo_url = assign_logo_url(normalized)
+    tokens[#tokens + 1] = normalized
   end
 
   return tokens
 end
 
-local function build_synthetic_token(index, total)
+local function build_synthetic_token(index, total, cfg)
   local profile = synthetic_identity.token_profile(index)
   local tier = tier_for_index(index, total)
-  local base_price
-
-  if tier == "head" then
-    base_price = 8.0 + (index % 7) * 2.5
-  elseif tier == "mid" then
-    base_price = 0.35 + (index % 19) * 0.18
-  else
-    base_price = 0.0009 + (index % 31) * 0.006
-  end
+  local base_price, price_band = synthetic_token_price_seed(index, cfg)
 
   return {
     symbol = profile.symbol,
@@ -149,6 +310,8 @@ local function build_synthetic_token(index, total)
     category = profile.category,
     tier = tier,
     price_seed_usd = base_price,
+    price_band = price_band,
+    circulating_supply = circulating_supply_for_band(price_band, index, cfg),
     is_quote = 0,
   }
 end
@@ -170,7 +333,7 @@ local function finalize_token_records(raw_tokens, cfg, imported_tokens)
     local index = #tokens + 1
     local template = raw_tokens[index]
     if not template then
-      template = build_synthetic_token(synthetic_token_index, target_count)
+      template = build_synthetic_token(synthetic_token_index, target_count, cfg)
       synthetic_token_index = synthetic_token_index + 1
     end
 
@@ -190,15 +353,22 @@ local function finalize_token_records(raw_tokens, cfg, imported_tokens)
       name = template.name,
       symbol = template.symbol,
       decimals = token_decimals(template),
-      logo_url = nil,
+      logo_url = template.logo_url,
       coingecko_id = nil,
       created_at = utc_datetime(age_hours * 3600),
       search_popularity = math.max(20, math.floor((target_count - index + 1) * 1.5)),
       category = token_category(template),
       tier = template.tier or tier_for_index(index, target_count),
       is_quote = template.is_quote or 0,
-      price_seed_usd = template.price_seed_usd,
+      price_seed_usd = dataset_guardrails.normalize_price_usd(template.price_seed_usd, 0.01),
+      price_band = template.price_band or price_band_for_value(template.price_seed_usd),
+      circulating_supply = tonumber(template.circulating_supply) or circulating_supply_for_band(
+        template.price_band or price_band_for_value(template.price_seed_usd),
+        address,
+        cfg
+      ),
     }
+    token.logo_url = assign_logo_url(token)
 
     tokens[#tokens + 1] = token
     used_addresses[address] = true
@@ -213,6 +383,28 @@ local function build_token_index(tokens)
     token_by_address[token.address] = token
   end
   return token_by_address
+end
+
+local function assert_unique_addresses(records, record_label)
+  local seen = {}
+
+  for index, record in ipairs(records or {}) do
+    local address = tostring(record and record.address or "")
+    assert(address ~= "", string.format("%s address missing at index %d", record_label, index))
+
+    local first_index = seen[address]
+    if first_index then
+      error(string.format(
+        "duplicate %s address at indexes %d and %d: %s",
+        record_label,
+        first_index,
+        index,
+        address
+      ))
+    end
+
+    seen[address] = index
+  end
 end
 
 local function split_tokens(tokens)
@@ -258,39 +450,72 @@ end
 local function build_pool_record(index, base_token, quote_token, numeric_seed, cfg)
   local dex_names = reference.dex_names
   local dex = dataset_guardrails.normalize_dex_name(dex_names[((index - 1) % #dex_names) + 1])
-  local tier_multiplier
+  local pool_seed = numeric_seed or index
+  local activity_rng = rng_for("pool-activity", pool_seed, cfg)
+  local liquidity_rng = rng_for("pool-liquidity", pool_seed, cfg)
+  local volatility_rng = rng_for("pool-volatility", pool_seed, cfg)
+  local trade_rng = rng_for("pool-trade-size", pool_seed, cfg)
+  local ratio_rng = rng_for("pool-ratios", pool_seed, cfg)
+  local price_rng = rng_for("pool-price", pool_seed, cfg, base_token.address or base_token.symbol)
 
-  if base_token.tier == "head" then
-    tier_multiplier = 1.00
-  elseif base_token.tier == "mid" then
-    tier_multiplier = 0.72
-  else
-    tier_multiplier = 0.42
-  end
+  local heat_bucket = weighted_choice(activity_rng, {
+    {weight = 0.70, label = "tail", min = 1200, max = 80000},
+    {weight = 0.20, label = "active", min = 80000, max = 1200000},
+    {weight = 0.08, label = "hot", min = 1200000, max = 20000000},
+    {weight = 0.02, label = "mega", min = 20000000, max = 80000000},
+  })
 
-  local heat_score = clamp(tier_multiplier + ((index * 7) % 11) * 0.035, 0.15, 1.35)
-  local volatility_hint = clamp(0.12 + ((index * 9) % 17) * 0.045, 0.12, 0.95)
-  local liquidity_usd = math.floor((base_token.price_seed_usd * 45000 * heat_score) + (index % 9) * 25000)
-  local volume_24h = math.floor(liquidity_usd * (0.08 + heat_score * 0.17))
-  local price_usd = dataset_guardrails.normalize_price_usd(base_token.price_seed_usd / quote_token.price_seed_usd)
+  local heat_score = ({
+    tail = 0.28,
+    active = 0.55,
+    hot = 0.82,
+    mega = 1.15,
+  })[heat_bucket.label] or 0.4
+  heat_score = clamp(heat_score + ((activity_rng:uniform() - 0.5) * 0.12), 0.18, 1.30)
+
+  local volume_24h = round_metric(log_uniform(activity_rng, heat_bucket.min, heat_bucket.max), 2)
+  local liquidity_usd = round_metric(math.max(
+    dataset_guardrails.MIN_LIQUIDITY_USD,
+    volume_24h * log_uniform(liquidity_rng, 0.8, 24.0)
+  ), 2)
+  local quote_price_usd = math.max(dataset_guardrails.MIN_POOL_PRICE_USD, tonumber(quote_token.price_seed_usd) or 1.0)
+  local base_price_usd = math.max(
+    dataset_guardrails.MIN_POOL_PRICE_USD,
+    (tonumber(base_token.price_seed_usd) or dataset_guardrails.MIN_POOL_PRICE_USD) * math.exp((price_rng:uniform() - 0.5) * 0.22)
+  )
+  local price_usd = round_price(dataset_guardrails.normalize_price_usd(base_price_usd / quote_price_usd))
   local age_hours = 24 + (index * 11 % 1440)
-  local price_change_24h = clamp((((index * 13) % 31) - 15) * (0.9 + heat_score), -45, 180)
-  local price_change_6h = clamp(price_change_24h * 0.56, -30, 110)
-  local price_change_1h = clamp(price_change_24h * 0.18 + (((index * 5) % 9) - 4), -14, 35)
-  local price_change_5m = clamp(price_change_1h * 0.22, -6, 10)
-  local volume_6h = dataset_guardrails.derive_volume_6h(volume_24h)
-  local volume_1h = dataset_guardrails.derive_volume_1h(volume_24h)
-  local volume_5m = dataset_guardrails.derive_volume_5m(volume_24h)
-  local txn_count_24h = math.max(18, math.floor(volume_24h / math.max(45, price_usd * 320)))
-  local txn_count_1h = math.max(4, math.floor(txn_count_24h * 0.11))
-  local txn_count_5m = math.max(1, math.floor(txn_count_24h * 0.018))
-  local buy_bias = clamp(0.50 + (price_change_24h / 200.0), 0.34, 0.72)
-  local seed_key = tostring(numeric_seed or index)
+  local volatility_hint = clamp(log_uniform(volatility_rng, 0.08, 1.05), 0.08, 1.05)
+  local price_change_24h = clamp(round_metric(
+    ((volatility_rng:uniform() - 0.46) * (70 + (volatility_hint * 150))),
+    4
+  ), -60, 220)
+  local price_change_6h = clamp(round_metric(price_change_24h * (0.26 + (volatility_rng:uniform() * 0.22)), 4), -35, 120)
+  local price_change_1h = clamp(round_metric(
+    (price_change_24h * (0.05 + (volatility_rng:uniform() * 0.08))) + ((volatility_rng:uniform() - 0.5) * 6),
+    4
+  ), -18, 42)
+  local price_change_5m = clamp(round_metric(price_change_1h * (0.08 + (volatility_rng:uniform() * 0.18)), 4), -8, 12)
+  local volume_6h = round_metric(math.max(dataset_guardrails.MIN_VOLUME_6H_USD, volume_24h * (0.12 + (ratio_rng:uniform() * 0.28))), 2)
+  local volume_1h = round_metric(math.max(dataset_guardrails.MIN_VOLUME_1H_USD, volume_24h * (0.018 + (ratio_rng:uniform() * 0.08))), 2)
+  local volume_5m = round_metric(math.max(dataset_guardrails.MIN_VOLUME_5M_USD, volume_24h * (0.0015 + (ratio_rng:uniform() * 0.02))), 2)
+  local avg_trade_usd_24h = log_uniform(trade_rng, 25, 18000)
+  local avg_trade_usd_1h = log_uniform(rng_for("pool-trade-size-1h", pool_seed, cfg), 18, 9000)
+  local avg_trade_usd_5m = log_uniform(rng_for("pool-trade-size-5m", pool_seed, cfg), 10, 4000)
+  local txn_count_24h = math.max(18, math.floor((volume_24h / avg_trade_usd_24h) + trade_rng:integer(0, 25)))
+  local txn_count_1h = math.max(4, math.floor((volume_1h / avg_trade_usd_1h) + trade_rng:integer(0, 18)))
+  local txn_count_5m = math.max(1, math.floor((volume_5m / avg_trade_usd_5m) + trade_rng:integer(0, 12)))
+  local buy_bias = clamp(0.50 + (price_change_24h / 260.0) + ((volatility_rng:uniform() - 0.5) * 0.10), 0.30, 0.74)
+  local seed_key = tostring(pool_seed)
   local txns_24h_buys, txns_24h_sells = count_split(txn_count_24h, buy_bias, "24h:" .. seed_key, cfg)
   local txns_1h_buys, txns_1h_sells = count_split(txn_count_1h, buy_bias, "1h:" .. seed_key, cfg)
   local txns_5m_buys, txns_5m_sells = count_split(txn_count_5m, buy_bias, "5m:" .. seed_key, cfg)
-  local market_cap = math.floor(base_token.price_seed_usd * (base_token.tier == "head" and 20000000 or base_token.tier == "mid" and 6000000 or 900000))
-  local fdv = math.floor(market_cap * (1.05 + ((index % 7) * 0.05)))
+  local market_cap = round_metric(clamp(
+    base_price_usd * math.max(1000000, tonumber(base_token.circulating_supply) or 1000000),
+    50000,
+    250000000000
+  ), 2)
+  local fdv = round_metric(market_cap * log_uniform(rng_for("pool-fdv", pool_seed, cfg), 1.03, 1.55), 2)
 
   return dataset_guardrails.apply_pool_record_guardrails({
     address = synthetic_identity.pool_address(index),
@@ -333,10 +558,11 @@ local function build_pools(tokens, cfg)
     return {}
   end
 
+  local quote_groups = partition_quote_tokens(quote_tokens)
   local pools = {}
   for index = 1, cfg.pool_count do
     local base_token = base_tokens[((index - 1) % #base_tokens) + 1]
-    local quote_token = quote_tokens[(((index - 1) * 5) % #quote_tokens) + 1]
+    local quote_token = choose_quote_token(index, quote_groups, cfg)
     pools[#pools + 1] = build_pool_record(index, base_token, quote_token, index, cfg)
   end
 
@@ -416,10 +642,11 @@ local function build_merged_pools(tokens, cfg, imported_pools)
     return pools
   end
 
+  local quote_groups = partition_quote_tokens(quote_tokens)
   local synthetic_index = 1
   while #pools < target_count do
     local base_token = base_tokens[((synthetic_index - 1) % #base_tokens) + 1]
-    local quote_token = quote_tokens[(((synthetic_index - 1) * 5) % #quote_tokens) + 1]
+    local quote_token = choose_quote_token(synthetic_index, quote_groups, cfg)
     local address = synthetic_identity.pool_address(synthetic_index)
 
     while used_addresses[address] do
@@ -435,14 +662,6 @@ local function build_merged_pools(tokens, cfg, imported_pools)
   end
 
   return pools
-end
-
-local function stable_hash(text)
-  local hash = 0
-  for index = 1, #text do
-    hash = (hash * 131 + text:byte(index)) % 2147483647
-  end
-  return hash
 end
 
 local function assign_pool_tier(index, total, cfg)
@@ -497,9 +716,11 @@ function M.build(imported_catalog, cfg)
   local raw_tokens = build_static_tokens()
   local imported_tokens = imported_catalog and normalize_imported_tokens(imported_catalog.tokens) or nil
   local tokens = finalize_token_records(raw_tokens, cfg, imported_tokens)
+  assert_unique_addresses(tokens, "token")
   local token_by_address = build_token_index(tokens)
   local imported_pools = imported_catalog and normalize_imported_pools(imported_catalog.pools, token_by_address, cfg) or nil
   local pools = build_merged_pools(tokens, cfg, imported_pools)
+  assert_unique_addresses(pools, "pool")
   local pool_tiers = assign_pool_metadata(pools, cfg)
 
   return {

@@ -10,7 +10,7 @@ This document explains the operator-facing commands in this repository, what eac
 | `python3 snapshot_builder/build_snapshot.py ...` | Build an offline Solana DEX catalog snapshot | `python3 snapshot_builder/build_snapshot.py --output-dir snapshot_builder/output --seed-config /tmp/chainscope-seeds.json --allow-jupiter-miss` |
 | `./sysbench_dex_loadgen/run.sh --help` | Show wrapper usage for `seed` and `live` | `./sysbench_dex_loadgen/run.sh --help` |
 | `./sysbench_dex_loadgen/run.sh seed ...` | Seed schema and historical data | `./sysbench_dex_loadgen/run.sh seed --mysql-host=127.0.0.1 --mysql-port=4000 --mysql-user=root --mysql-db=chainscope_demo --profile=tiny` |
-| `./sysbench_dex_loadgen/run.sh live ...` | Run a live append workload | `./sysbench_dex_loadgen/run.sh live --mysql-host=127.0.0.1 --mysql-port=4000 --mysql-user=root --mysql-db=chainscope_demo --profile=tiny --threads=2 --time=60` |
+| `./sysbench_dex_loadgen/run.sh live ...` | Run the scheduled HTAP live workload | `./sysbench_dex_loadgen/run.sh live --mysql-host=127.0.0.1 --mysql-port=4000 --mysql-user=root --mysql-db=chainscope_demo --profile=tiny --threads=2 --time=60` |
 | `sysbench sysbench_dex_loadgen/prepare_full.lua help` | Show repo-defined seed options | `sysbench sysbench_dex_loadgen/prepare_full.lua help` |
 | `sysbench sysbench_dex_loadgen/run_live.lua help` | Show repo-defined live options | `sysbench sysbench_dex_loadgen/run_live.lua help` |
 
@@ -193,6 +193,7 @@ These options come from `sysbench_dex_loadgen/lib/config.lua`.
 | Flag | What it does | Example |
 |---|---|---|
 | `--phase` | Select which prepare phase to run: `bootstrap`, `shard-prepare`, or `materialize` | `--phase=bootstrap` |
+| `--resume-from` | Resume a shard-prepare run from a later stage. Supported value: `swaps` | `--resume-from=swaps` |
 | `--profile` | Pick a built-in scale preset such as `tiny`, `demo`, `target`, or `large` | `--profile=tiny` |
 | `--token-count` | Set the token target for synthetic seeding | `--token-count=64` |
 | `--pool-count` | Set the pool target for synthetic seeding | `--pool-count=96` |
@@ -341,9 +342,16 @@ sysbench sysbench_dex_loadgen/run_live.lua [sysbench args] run
 
 Purpose:
 
-- append recent swap rows
-- append current-interval candle rows
-- refresh derived tables during and after the run
+- sustain a `70/30` write/read HTAP-style demo workload
+- append recent swap rows at a target rate with rolling retention
+- refresh current-interval candle rows for active pools
+- bulk upsert `pool_stats_live` and append `defi_events` on fixed intervals
+- exercise screener, detail, candle, search, and SQL-style reads
+
+Important note:
+
+- live mode now tries to keep the *actual SQL statement mix* close to the configured `write-ratio`
+- `swap_transactions` still uses rolling delete to stay near `~10M` rows
 
 Important runtime rule:
 
@@ -381,6 +389,18 @@ Time-bounded run through the wrapper:
   --time=60
 ```
 
+Representative live-shape flags:
+
+| Flag | What it does | Example |
+|---|---|---|
+| `--live-swap-inserts-per-sec` | Set the target aggregate live swap insert rate | `--live-swap-inserts-per-sec=8` |
+| `--live-swap-retention` | Keep roughly this many swap rows before pruning old rows | `--live-swap-retention=10000000` |
+| `--live-candle-active-pool-count` | Refresh current-interval candles for this many active pools | `--live-candle-active-pool-count=250` |
+| `--live-pool-stats-refresh-interval-sec` | Set the `pool_stats_live` refresh interval | `--live-pool-stats-refresh-interval-sec=30` |
+| `--live-event-refresh-interval-sec` | Set the `defi_events` append interval | `--live-event-refresh-interval-sec=60` |
+| `--read-candles-weight` | Set the candlestick read weight | `--read-candles-weight=20` |
+| `--read-search-weight` | Set the search read weight | `--read-search-weight=10` |
+
 ## 5. Common Sysbench/MySQL Flags
 
 These flags are provided by `sysbench` itself, not by this repository, but they are required in real runs.
@@ -406,7 +426,7 @@ These scripts are useful when you want to verify command behavior from the repos
 | `bash snapshot_builder/tests/test_build_snapshot_help.sh` | Confirms snapshot builder help exposes the expected flags | `bash snapshot_builder/tests/test_build_snapshot_help.sh` |
 | `bash snapshot_builder/tests/test_snapshot_to_seed_workflow.sh` | Exercises a snapshot-to-seed workflow with a temporary seed config and a database | `bash snapshot_builder/tests/test_snapshot_to_seed_workflow.sh` |
 | `bash sysbench_dex_loadgen/tests/test_prepare_help.sh` | Confirms `prepare_full.lua` help exposes expected repo flags | `bash sysbench_dex_loadgen/tests/test_prepare_help.sh` |
-| `bash sysbench_dex_loadgen/tests/test_live_workload.sh` | Confirms live mode appends swaps, refreshes derivatives, and avoids duplicate candles | `bash sysbench_dex_loadgen/tests/test_live_workload.sh` |
+| `bash sysbench_dex_loadgen/tests/test_live_workload.sh` | Confirms live mode appends swaps, advances candles, keeps `pool_stats_live` populated, appends `defi_events`, and avoids duplicate candles | `bash sysbench_dex_loadgen/tests/test_live_workload.sh` |
 | `bash sysbench_dex_loadgen/tests/test_end_to_end.sh` | Confirms the repository-level docs and wrapper files exist | `bash sysbench_dex_loadgen/tests/test_end_to_end.sh` |
 
 ## 7. Recommended Operator Workflows

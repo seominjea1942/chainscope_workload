@@ -24,21 +24,22 @@ local function pool_detail_lookup(con, state)
 end
 
 -- Read 2: Recent Volume Aggregation (range scan + aggregation)
--- Simulates real-time volume/txn stats for a pool detail page.
--- Benefits from TiFlash columnar store for analytical aggregation.
-local function recent_volume_aggregation(con, state, cfg)
-  local pool = state.pool_picker(state.rng)
-  local interval_ms = cfg.candle_interval_min * 60 * 1000
+-- Simulates a SQL-console-style analytical query across recent swaps.
+local function sql_console_aggregation(con, _, cfg)
   local now_ms = epoch.seconds_to_ms(os.time())
-  local since_ms = now_ms - interval_ms
+  local since_ms = now_ms - (60 * 60 * 1000)
 
   local result = con:query(string.format(
-    "SELECT COUNT(*) AS txn_count, " ..
-      "SUM(usd_value) AS volume_usd, " ..
-      "COUNT(DISTINCT trader_wallet) AS unique_wallets " ..
-      "FROM swap_transactions " ..
-      "WHERE pool_address = %s AND timestamp >= %d",
-    sql_quote(pool.address),
+    "SELECT p.dex, " ..
+      "COUNT(*) AS txn_count, " ..
+      "SUM(st.usd_value) AS volume_usd, " ..
+      "COUNT(DISTINCT st.trader_wallet) AS unique_wallets " ..
+      "FROM swap_transactions st " ..
+      "JOIN pools p ON p.address = st.pool_address " ..
+      "WHERE st.timestamp >= %d " ..
+      "GROUP BY p.dex " ..
+      "ORDER BY volume_usd DESC " ..
+      "LIMIT 10",
     since_ms
   ))
 
@@ -47,15 +48,20 @@ local function recent_volume_aggregation(con, state, cfg)
   end
 end
 
--- Read 3a: Trending Pools — light mode
--- Simple ORDER BY on pools table. Fast, realistic for cached rankings.
-local function trending_pools_light(con)
+-- Read 3: Screener-style filtered list
+-- Simulates the default list page with ranking and live stats.
+local function screener_filtered_list(con)
   local result = con:query(
-    "SELECT address, token_base_symbol, token_quote_symbol, " ..
-      "dex, volume_24h, liquidity_usd, price_change_24h " ..
-      "FROM pools " ..
-      "ORDER BY volume_24h DESC " ..
-      "LIMIT 20"
+    "SELECT p.address, p.token_base_symbol, p.token_quote_symbol, " ..
+      "p.dex, p.price_usd, p.volume_24h, p.liquidity_usd, " ..
+      "p.market_cap, p.price_change_24h, " ..
+      "COALESCE(psl.txn_count_24h, 0) AS txn_count_24h, " ..
+      "COALESCE(psl.buy_sell_ratio, 0) AS buy_sell_ratio " ..
+      "FROM pools p " ..
+      "LEFT JOIN pool_stats_live psl ON psl.pool_address = p.address " ..
+      "WHERE p.liquidity_usd >= 1000 AND p.volume_24h >= 100 " ..
+      "ORDER BY p.volume_24h DESC, p.liquidity_usd DESC " ..
+      "LIMIT 50"
   )
 
   if result and result.nrows then
@@ -65,29 +71,16 @@ local function trending_pools_light(con)
   end
 end
 
--- Read 3b: Trending Pools — heavy mode
--- JOIN with swap_transactions for real-time ranking.
--- Best for testing TiFlash HTAP analytical queries.
-local function trending_pools_heavy(con)
-  local now_ms = epoch.seconds_to_ms(os.time())
-  local one_hour_ago_ms = now_ms - (60 * 60 * 1000)
-
+-- Read 4: Candlestick history
+local function candlestick_history(con, state)
+  local pool = state.pool_picker(state.rng)
   local result = con:query(string.format(
-    "SELECT p.address, p.token_base_symbol, p.token_quote_symbol, " ..
-      "COALESCE(s.volume_usd, 0) AS recent_volume, " ..
-      "COALESCE(s.txn_count, 0) AS recent_txns " ..
-      "FROM pools p " ..
-      "LEFT JOIN (" ..
-      "  SELECT pool_address, " ..
-      "         SUM(usd_value) AS volume_usd, " ..
-      "         COUNT(*) AS txn_count " ..
-      "  FROM swap_transactions " ..
-      "  WHERE timestamp >= %d " ..
-      "  GROUP BY pool_address" ..
-      ") s ON p.address = s.pool_address " ..
-      "ORDER BY recent_volume DESC " ..
-      "LIMIT 20",
-    one_hour_ago_ms
+    "SELECT timestamp, open, high, low, close, volume " ..
+      "FROM price_history " ..
+      "WHERE pool_address = %s " ..
+      "ORDER BY timestamp DESC " ..
+      "LIMIT 288",
+    sql_quote(pool.address)
   ))
 
   if result and result.nrows then
@@ -97,11 +90,26 @@ local function trending_pools_heavy(con)
   end
 end
 
-local function trending_pools(con, state, cfg)
-  if cfg.read_trending_mode == "heavy" then
-    trending_pools_heavy(con)
-  else
-    trending_pools_light(con)
+local function search_autocomplete(con, state)
+  local prefix = "SO"
+  if state.search_term_picker then
+    prefix = tostring(state.search_term_picker(state.rng) or prefix)
+  end
+
+  local result = con:query(string.format(
+    "SELECT address, symbol, name " ..
+      "FROM tokens " ..
+      "WHERE symbol LIKE %s OR name LIKE %s " ..
+      "ORDER BY symbol ASC " ..
+      "LIMIT 10",
+    sql_quote(prefix .. "%%"),
+    sql_quote(prefix .. "%%")
+  ))
+
+  if result and result.nrows then
+    for _ = 1, result.nrows do
+      result:fetch_row()
+    end
   end
 end
 
@@ -109,17 +117,32 @@ function M.dispatch_read(con, state, cfg)
   local total_weight = cfg.read_pool_detail_weight
     + cfg.read_aggregation_weight
     + cfg.read_trending_weight
+    + (cfg.read_candles_weight or 0)
+    + (cfg.read_search_weight or 0)
+  if total_weight <= 0 then
+    pool_detail_lookup(con, state)
+    return 1
+  end
+
   local roll = state.rng:uniform() * total_weight
   local pool_detail_threshold = cfg.read_pool_detail_weight
-  local aggregation_threshold = pool_detail_threshold + cfg.read_aggregation_weight
+  local candle_threshold = pool_detail_threshold + (cfg.read_candles_weight or 0)
+  local search_threshold = candle_threshold + (cfg.read_search_weight or 0)
+  local aggregation_threshold = search_threshold + cfg.read_aggregation_weight
 
   if roll < pool_detail_threshold then
     pool_detail_lookup(con, state)
+  elseif roll < candle_threshold then
+    candlestick_history(con, state)
+  elseif roll < search_threshold then
+    search_autocomplete(con, state)
   elseif roll < aggregation_threshold then
-    recent_volume_aggregation(con, state, cfg)
+    sql_console_aggregation(con, state, cfg)
   else
-    trending_pools(con, state, cfg)
+    screener_filtered_list(con)
   end
+
+  return 1
 end
 
 return M

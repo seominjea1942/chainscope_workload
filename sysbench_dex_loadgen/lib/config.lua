@@ -104,10 +104,22 @@ local option_definitions = {
   ["embedding-batch-size"] = {"Provider embedding batch size", 64},
   ["catalog-path"] = {"External distilled catalog directory", ""},
   ["run-id"] = {"Prepare run identifier", ""},
+  ["resume-from"] = {"Shard-prepare resume point: swaps", ""},
   ["shard-count"] = {"Total shard count", 1},
   ["shard-id"] = {"Current shard id", 0},
   ["insert-batch-size"] = {"Insert batch size", 500},
   ["live-batch-size"] = {"Rows per live write batch", 100},
+  ["live-swap-inserts-per-sec"] = {"Target live swap inserts per second", 8},
+  ["live-swap-retention"] = {"Approximate swap row retention target", 10000000},
+  ["live-swap-retention-slack"] = {"Allowed swap retention overflow before prune", 50000},
+  ["live-swap-retention-delete-batch-size"] = {"Maximum rows deleted per retention prune", 50000},
+  ["live-swap-retention-check-interval-sec"] = {"Seconds between swap retention checks", 60},
+  ["live-candle-active-pool-count"] = {"Active pools refreshed each candle interval", 250},
+  ["live-candle-refresh-interval-sec"] = {"Seconds between live candle refreshes", 300},
+  ["live-pool-stats-refresh-interval-sec"] = {"Seconds between pool_stats_live refreshes", 30},
+  ["live-event-refresh-interval-sec"] = {"Seconds between live defi_events appends", 60},
+  ["live-event-batch-min"] = {"Minimum live event rows per refresh", 5},
+  ["live-event-batch-max"] = {"Maximum live event rows per refresh", 10},
   ["hot-pool-count"] = {"Number of hot pools", 200},
   ["warm-pool-count"] = {"Number of warm pools", 1200},
   ["emit-universe-manifest"] = {"Write universe manifest to disk", false},
@@ -119,9 +131,11 @@ local option_definitions = {
   ["event-rate"] = {"Derived event rate", 0.05},
   ["spike-probability"] = {"Volatility spike probability", 0.02},
   ["write-ratio"] = {"Write ratio percentage 0-100", 70},
-  ["read-pool-detail-weight"] = {"Pool detail read weight", 40},
-  ["read-aggregation-weight"] = {"Aggregation read weight", 30},
-  ["read-trending-weight"] = {"Trending read weight", 30},
+  ["read-pool-detail-weight"] = {"Pool detail read weight", 25},
+  ["read-aggregation-weight"] = {"SQL aggregation read weight", 10},
+  ["read-trending-weight"] = {"Screener read weight", 35},
+  ["read-candles-weight"] = {"Candlestick history read weight", 20},
+  ["read-search-weight"] = {"Search autocomplete read weight", 10},
   ["read-trending-mode"] = {"Trending query mode: light|heavy", "light"},
 }
 
@@ -136,6 +150,17 @@ local positive_only_options = {
   ["embedding-batch-size"] = true,
   ["insert-batch-size"] = true,
   ["live-batch-size"] = true,
+  ["live-swap-inserts-per-sec"] = true,
+  ["live-swap-retention"] = true,
+  ["live-swap-retention-slack"] = true,
+  ["live-swap-retention-delete-batch-size"] = true,
+  ["live-swap-retention-check-interval-sec"] = true,
+  ["live-candle-active-pool-count"] = true,
+  ["live-candle-refresh-interval-sec"] = true,
+  ["live-pool-stats-refresh-interval-sec"] = true,
+  ["live-event-refresh-interval-sec"] = true,
+  ["live-event-batch-min"] = true,
+  ["live-event-batch-max"] = true,
   ["hot-pool-count"] = true,
   ["warm-pool-count"] = true,
 }
@@ -246,6 +271,17 @@ function M.resolve()
     ["embedding-batch-size"] = "embedding_batch_size",
     ["insert-batch-size"] = "insert_batch_size",
     ["live-batch-size"] = "live_batch_size",
+    ["live-swap-inserts-per-sec"] = "live_swap_inserts_per_sec",
+    ["live-swap-retention"] = "live_swap_retention",
+    ["live-swap-retention-slack"] = "live_swap_retention_slack",
+    ["live-swap-retention-delete-batch-size"] = "live_swap_retention_delete_batch_size",
+    ["live-swap-retention-check-interval-sec"] = "live_swap_retention_check_interval_sec",
+    ["live-candle-active-pool-count"] = "live_candle_active_pool_count",
+    ["live-candle-refresh-interval-sec"] = "live_candle_refresh_interval_sec",
+    ["live-pool-stats-refresh-interval-sec"] = "live_pool_stats_refresh_interval_sec",
+    ["live-event-refresh-interval-sec"] = "live_event_refresh_interval_sec",
+    ["live-event-batch-min"] = "live_event_batch_min",
+    ["live-event-batch-max"] = "live_event_batch_max",
     ["hot-pool-count"] = "hot_pool_count",
     ["warm-pool-count"] = "warm_pool_count",
     ["hot-pool-ratio"] = "hot_pool_ratio",
@@ -255,6 +291,12 @@ function M.resolve()
     ["bot-wallet-ratio"] = "bot_wallet_ratio",
     ["event-rate"] = "event_rate",
     ["spike-probability"] = "spike_probability",
+    ["read-pool-detail-weight"] = "read_pool_detail_weight",
+    ["read-aggregation-weight"] = "read_aggregation_weight",
+    ["read-trending-weight"] = "read_trending_weight",
+    ["read-candles-weight"] = "read_candles_weight",
+    ["read-search-weight"] = "read_search_weight",
+    ["write-ratio"] = "write_ratio",
   }
 
   for option_name, field_name in pairs(numeric_fields) do
@@ -304,6 +346,10 @@ function M.resolve()
     cfg.run_id = tostring(read_option("run-id"))
   end
 
+  if has_cli_override("resume-from") then
+    cfg.resume_from = tostring(read_option("resume-from"))
+  end
+
   if cfg.catalog_path and cfg.catalog_path ~= "" then
     local manifest = external_catalog.read_manifest(cfg.catalog_path)
     if not has_cli_override("token-count") then
@@ -350,6 +396,23 @@ function M.resolve()
 end
 
 function M.validate(cfg)
+  cfg.live_swap_inserts_per_sec = tonumber(cfg.live_swap_inserts_per_sec or option_definitions["live-swap-inserts-per-sec"][2])
+  cfg.live_swap_retention = tonumber(cfg.live_swap_retention or option_definitions["live-swap-retention"][2])
+  cfg.live_swap_retention_slack = tonumber(cfg.live_swap_retention_slack or option_definitions["live-swap-retention-slack"][2])
+  cfg.live_swap_retention_delete_batch_size = tonumber(cfg.live_swap_retention_delete_batch_size or option_definitions["live-swap-retention-delete-batch-size"][2])
+  cfg.live_swap_retention_check_interval_sec = tonumber(cfg.live_swap_retention_check_interval_sec or option_definitions["live-swap-retention-check-interval-sec"][2])
+  cfg.live_candle_active_pool_count = tonumber(cfg.live_candle_active_pool_count or option_definitions["live-candle-active-pool-count"][2])
+  cfg.live_candle_refresh_interval_sec = tonumber(cfg.live_candle_refresh_interval_sec or option_definitions["live-candle-refresh-interval-sec"][2])
+  cfg.live_pool_stats_refresh_interval_sec = tonumber(cfg.live_pool_stats_refresh_interval_sec or option_definitions["live-pool-stats-refresh-interval-sec"][2])
+  cfg.live_event_refresh_interval_sec = tonumber(cfg.live_event_refresh_interval_sec or option_definitions["live-event-refresh-interval-sec"][2])
+  cfg.live_event_batch_min = tonumber(cfg.live_event_batch_min or option_definitions["live-event-batch-min"][2])
+  cfg.live_event_batch_max = tonumber(cfg.live_event_batch_max or option_definitions["live-event-batch-max"][2])
+  cfg.read_pool_detail_weight = tonumber(cfg.read_pool_detail_weight or option_definitions["read-pool-detail-weight"][2])
+  cfg.read_aggregation_weight = tonumber(cfg.read_aggregation_weight or option_definitions["read-aggregation-weight"][2])
+  cfg.read_trending_weight = tonumber(cfg.read_trending_weight or option_definitions["read-trending-weight"][2])
+  cfg.read_candles_weight = tonumber(cfg.read_candles_weight or option_definitions["read-candles-weight"][2])
+  cfg.read_search_weight = tonumber(cfg.read_search_weight or option_definitions["read-search-weight"][2])
+
   assert(cfg.token_count > 0, "token-count must be > 0")
   assert(cfg.pool_count > 0, "pool-count must be > 0")
   assert(cfg.swap_count >= 0, "swap-count must be >= 0")
@@ -359,6 +422,18 @@ function M.validate(cfg)
   assert(cfg.shard_id >= 0, "shard-id must be >= 0")
   assert(cfg.insert_batch_size > 0, "insert-batch-size must be > 0")
   assert(cfg.live_batch_size > 0, "live-batch-size must be > 0")
+  assert(cfg.live_swap_inserts_per_sec > 0, "live-swap-inserts-per-sec must be > 0")
+  assert(cfg.live_swap_retention > 0, "live-swap-retention must be > 0")
+  assert(cfg.live_swap_retention_slack >= 0, "live-swap-retention-slack must be >= 0")
+  assert(cfg.live_swap_retention_delete_batch_size > 0, "live-swap-retention-delete-batch-size must be > 0")
+  assert(cfg.live_swap_retention_check_interval_sec > 0, "live-swap-retention-check-interval-sec must be > 0")
+  assert(cfg.live_candle_active_pool_count > 0, "live-candle-active-pool-count must be > 0")
+  assert(cfg.live_candle_refresh_interval_sec > 0, "live-candle-refresh-interval-sec must be > 0")
+  assert(cfg.live_pool_stats_refresh_interval_sec > 0, "live-pool-stats-refresh-interval-sec must be > 0")
+  assert(cfg.live_event_refresh_interval_sec > 0, "live-event-refresh-interval-sec must be > 0")
+  assert(cfg.live_event_batch_min > 0, "live-event-batch-min must be > 0")
+  assert(cfg.live_event_batch_max > 0, "live-event-batch-max must be > 0")
+  assert(cfg.live_event_batch_max >= cfg.live_event_batch_min, "live-event-batch-max must be >= live-event-batch-min")
   assert(cfg.hot_pool_count >= 0, "hot-pool-count must be >= 0")
   assert(cfg.warm_pool_count >= 0, "warm-pool-count must be >= 0")
   assert((cfg.hot_pool_count + cfg.warm_pool_count) <= cfg.pool_count, "hot-pool-count + warm-pool-count must be <= pool-count")
@@ -381,6 +456,16 @@ function M.validate(cfg)
     assert(cfg.run_id and cfg.run_id ~= "", string.format("run-id is required for phase=%s", cfg.phase))
   end
 
+  local allowed_resume_from = {
+    [""] = true,
+    swaps = true,
+  }
+  local resume_from = tostring(cfg.resume_from or "")
+  assert(allowed_resume_from[resume_from], "resume-from must be empty or swaps")
+  if resume_from ~= "" then
+    assert(cfg.phase == "shard-prepare", "resume-from can only be used with phase=shard-prepare")
+  end
+
   local allowed_token_embedding_modes = {
     synthetic = true,
     provider = true,
@@ -393,6 +478,11 @@ function M.validate(cfg)
   assert(cfg.embedding_batch_size > 0, "embedding-batch-size must be > 0")
 
   assert(cfg.write_ratio >= 0 and cfg.write_ratio <= 100, "write-ratio must be between 0 and 100")
+  assert(cfg.read_pool_detail_weight >= 0, "read-pool-detail-weight must be >= 0")
+  assert(cfg.read_aggregation_weight >= 0, "read-aggregation-weight must be >= 0")
+  assert(cfg.read_trending_weight >= 0, "read-trending-weight must be >= 0")
+  assert(cfg.read_candles_weight >= 0, "read-candles-weight must be >= 0")
+  assert(cfg.read_search_weight >= 0, "read-search-weight must be >= 0")
 
   local allowed_trending_modes = {
     light = true,
@@ -417,8 +507,16 @@ function M.print_summary(cfg)
   print(string.format("  token_embedding_mode: %s", cfg.token_embedding_mode))
   print(string.format("  history_hours: %d", cfg.history_hours))
   print(string.format("  candle_interval_min: %d", cfg.candle_interval_min))
+  print(string.format("  live_swap_inserts_per_sec: %d", cfg.live_swap_inserts_per_sec))
+  print(string.format("  live_swap_retention: %d", cfg.live_swap_retention))
+  print(string.format("  live_candle_active_pool_count: %d", cfg.live_candle_active_pool_count))
+  print(string.format("  live_pool_stats_refresh_interval_sec: %d", cfg.live_pool_stats_refresh_interval_sec))
+  print(string.format("  live_event_refresh_interval_sec: %d", cfg.live_event_refresh_interval_sec))
   if cfg.catalog_path and cfg.catalog_path ~= "" then
     print(string.format("  catalog_path: %s", cfg.catalog_path))
+  end
+  if cfg.resume_from and cfg.resume_from ~= "" then
+    print(string.format("  resume_from: %s", cfg.resume_from))
   end
 end
 

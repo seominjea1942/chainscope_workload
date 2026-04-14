@@ -113,6 +113,7 @@ local seen_symbols = {}
 local unique_symbol_count = 0
 local synthetic_token_count = 0
 local synthetic_pool_count = 0
+local synthetic_symbol_total_len = 0
 local allowed_categories = {
   defi = true,
   meme = true,
@@ -133,9 +134,11 @@ for _, token in ipairs(out.tokens) do
     assert(not token.address:match("^tok_"), "synthetic token address must not use tok_ prefix")
     assert(not token.name:match("%d"), "synthetic token name must not contain digits")
     assert(token.symbol:match("^[A-Z]+$"), "synthetic token symbol must be uppercase letters only")
-    assert(#token.symbol >= 4 and #token.symbol <= 6, "synthetic token symbol length must be 4-6")
+    assert(#token.symbol >= 3 and #token.symbol <= 5, "synthetic token symbol length must be 3-5")
     assert(not token.symbol:match("%d"), "synthetic token symbol must not contain digits")
     assert(allowed_categories[token.category], "synthetic token category must use the new set")
+    assert(token.logo_url ~= nil and token.logo_url ~= "", "synthetic token must have a logo_url fallback")
+    synthetic_symbol_total_len = synthetic_symbol_total_len + #token.symbol
     categories[token.category] = true
     if not seen_symbols[token.symbol] then
       unique_symbol_count = unique_symbol_count + 1
@@ -156,6 +159,7 @@ end
 assert(synthetic_token_count == 40)
 assert(synthetic_pool_count == 20)
 assert(unique_symbol_count == synthetic_token_count, "synthetic symbols must stay unique across cycles")
+assert((synthetic_symbol_total_len / synthetic_token_count) <= 5, "synthetic symbol average length must stay audit-safe")
 assert(categories.defi and categories.meme and categories.gaming and categories.nft and categories.infrastructure)
 assert(seen_symbols.PULSE and seen_symbols.DRIFT and seen_symbols.HELIO and seen_symbols.ASTRA)
 

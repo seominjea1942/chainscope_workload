@@ -69,3 +69,19 @@ SQL
 test "${before[0]}" = "${after[0]}"
 test "${before[1]}" = "${after[1]}"
 test "${after[2]}" = "1"
+
+sysbench sysbench_dex_loadgen/prepare_full.lua \
+  "${SHARD_ARGS[@]}" \
+  --resume-from=swaps \
+  run >/dev/null
+
+after_resume=($("${MYSQL[@]}" "$DB" <<'SQL'
+SELECT COUNT(*) FROM swap_transactions;
+SELECT COUNT(*) FROM price_history;
+SELECT COUNT(*) FROM prepare_shard_progress WHERE run_id = 'replay-run' AND shard_id = 0 AND status = 'completed';
+SQL
+))
+
+test "${before[0]}" = "${after_resume[0]}"
+test "${before[1]}" = "${after_resume[1]}"
+test "${after_resume[2]}" = "1"

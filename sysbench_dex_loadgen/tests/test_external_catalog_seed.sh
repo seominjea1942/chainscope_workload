@@ -58,7 +58,7 @@ SELECT COUNT(*) >= 5 FROM pools;
 SELECT COUNT(*) = 3
 FROM pools
 WHERE address IN ('pool-alpha-aaa', 'pool-alpha-bbb', 'pool-beta-ccc');
-SELECT COUNT(*) > 0 FROM tokens WHERE logo_url IS NOT NULL;
+SELECT COUNT(*) = 0 FROM tokens WHERE logo_url IS NULL OR logo_url = '';
 SELECT COUNT(*) > 0 FROM pools WHERE dex IS NOT NULL;
 SELECT COUNT(*) > 0 FROM token_safety WHERE is_verified = 1;
 SELECT COUNT(*) = 0

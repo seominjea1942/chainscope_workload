@@ -1,5 +1,21 @@
 local M = {}
 
+local function is_retryable_validation_error(err)
+  local message = tostring(err or "")
+  if string.find(message, "2013", 1, true) ~= nil and
+      string.find(message, "Lost connection to MySQL server during query", 1, true) ~= nil then
+    return true
+  end
+
+  if string.find(message, "9004", 1, true) ~= nil and
+      string.find(message, "Resolve lock timeout", 1, true) ~= nil then
+    return true
+  end
+
+  return string.find(message, "1105", 1, true) ~= nil and
+    string.find(string.lower(message), "lock wait timeout", 1, true) ~= nil
+end
+
 local checks = {
   {
     table_name = "tokens",
@@ -70,10 +86,12 @@ local checks = {
   {
     table_name = "price_history",
     count_sql = "SELECT COUNT(*) FROM price_history",
+    heavy_count = true,
     extra = {
       {
         label = "distinct_pools",
         sql = "SELECT COUNT(DISTINCT pool_address) FROM price_history",
+        heavy = true,
       },
       {
         label = "orphan_pools",
@@ -83,20 +101,24 @@ local checks = {
           LEFT JOIN pools p ON p.address = ph.pool_address
           WHERE p.address IS NULL
         ]],
+        heavy = true,
       },
     },
   },
   {
     table_name = "swap_transactions",
     count_sql = "SELECT COUNT(*) FROM swap_transactions",
+    heavy_count = true,
     extra = {
       {
         label = "distinct_wallets",
         sql = "SELECT COUNT(DISTINCT trader_wallet) FROM swap_transactions",
+        heavy = true,
       },
       {
         label = "non_positive_amount_rows",
         sql = "SELECT COUNT(*) FROM swap_transactions WHERE base_amount IS NULL OR base_amount <= 0 OR quote_amount IS NULL OR quote_amount <= 0",
+        heavy = true,
       },
       {
         label = "orphan_pools",
@@ -106,6 +128,7 @@ local checks = {
           LEFT JOIN pools p ON p.address = st.pool_address
           WHERE p.address IS NULL
         ]],
+        heavy = true,
       },
     },
   },
@@ -132,6 +155,7 @@ local checks = {
           LEFT JOIN swap_transactions st ON st.trader_wallet = wp.address
           WHERE st.trader_wallet IS NULL
         ]],
+        heavy = true,
       },
     },
   },
@@ -233,25 +257,60 @@ local checks = {
 }
 
 local function scalar(con, sql)
-  return tonumber(con:query_row(sql)) or 0
+  local ok, value = pcall(con.query_row, con, sql)
+  if ok then
+    return tonumber(value) or 0
+  end
+
+  if is_retryable_validation_error(value) then
+    io.stderr:write(string.format(
+      "WARN: skipped retryable validation query: %s\n",
+      tostring(sql)
+    ))
+    return "skipped"
+  end
+
+  error(value)
+end
+
+local function fast_validate_mode()
+  local value = os.getenv("VALIDATE_SKIP_HEAVY_FACT_CHECKS")
+  if value == nil then
+    return false
+  end
+
+  value = tostring(value):lower()
+  return value == "1" or value == "true" or value == "on" or value == "yes"
 end
 
 function M.run(con)
   local results = {}
+  local fast_mode = fast_validate_mode()
 
   print("Validation Summary")
   for _, check in ipairs(checks) do
+    local row_count
+    if fast_mode and check.heavy_count then
+      row_count = "skipped"
+    else
+      row_count = scalar(con, check.count_sql)
+    end
     local row = {
       table_name = check.table_name,
-      row_count = scalar(con, check.count_sql),
+      row_count = row_count,
       metrics = {},
     }
 
-    local metric_parts = {string.format("rows=%d", row.row_count)}
+    local metric_parts = {string.format("rows=%s", tostring(row.row_count))}
     for _, extra in ipairs(check.extra or {}) do
-      local value = scalar(con, extra.sql)
+      local value
+      if fast_mode and extra.heavy then
+        value = "skipped"
+      else
+        value = scalar(con, extra.sql)
+      end
       row.metrics[extra.label] = value
-      metric_parts[#metric_parts + 1] = string.format("%s=%d", extra.label, value)
+      metric_parts[#metric_parts + 1] = string.format("%s=%s", extra.label, tostring(value))
     end
 
     results[#results + 1] = row

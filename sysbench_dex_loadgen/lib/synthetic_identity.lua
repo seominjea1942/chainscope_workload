@@ -78,7 +78,11 @@ function M.token_profile(index)
       suffix[position] = SYMBOL_ALPHABET:sub(alphabet_index, alphabet_index)
       value = math.floor(value / #SYMBOL_ALPHABET)
     end
-    symbol = string.upper(identity.symbol:sub(1, 3)) .. table.concat(suffix)
+    local prefix = string.upper(identity.symbol:sub(1, math.min(2, #identity.symbol)))
+    symbol = prefix .. table.concat(suffix)
+    if symbol == identity.symbol then
+      symbol = prefix .. "ZZY"
+    end
   end
 
   return {
