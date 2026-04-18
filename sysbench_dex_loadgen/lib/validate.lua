@@ -12,8 +12,25 @@ local function is_retryable_validation_error(err)
     return true
   end
 
-  return string.find(message, "1105", 1, true) ~= nil and
-    string.find(string.lower(message), "lock wait timeout", 1, true) ~= nil
+  local lower_message = string.lower(message)
+  if string.find(message, "1105", 1, true) ~= nil and
+      string.find(lower_message, "lock wait timeout", 1, true) ~= nil then
+    return true
+  end
+
+  if string.find(message, "8175", 1, true) ~= nil and
+      string.find(lower_message, "memory limit", 1, true) ~= nil then
+    return true
+  end
+
+  if string.find(message, "1105", 1, true) ~= nil and
+      (string.find(lower_message, "memory limit", 1, true) ~= nil or
+       string.find(lower_message, "tiflashexception", 1, true) ~= nil or
+       string.find(lower_message, "mpp stream", 1, true) ~= nil) then
+    return true
+  end
+
+  return false
 end
 
 local checks = {

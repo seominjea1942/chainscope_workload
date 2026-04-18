@@ -54,6 +54,9 @@ local state = live_workload.build_state({
 
 assert_same(12345, state.last_retention_check_at, "initial retention schedule")
 assert_same(12344, state.last_swap_emit_at, "initial swap schedule")
+assert_same(12345, state.last_candle_refresh_at, "initial candle refresh schedule")
+assert_same(12345, state.last_pool_stats_refresh_at, "initial pool stats refresh schedule")
+assert_same(12345, state.last_event_refresh_at, "initial event refresh schedule")
 assert_same(4, state.thread_count, "thread_count")
 
 print("ok")

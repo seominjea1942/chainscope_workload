@@ -23,6 +23,27 @@ local function scheduled_due(now_seconds, last_seconds, interval_seconds)
   return (now_seconds - normalized_last) >= math.max(1, tonumber(interval_seconds) or 1)
 end
 
+local function resolve_shard_interval(interval_seconds, shard_interval_seconds)
+  local fallback = math.max(1, tonumber(interval_seconds) or 1)
+  return math.max(1, tonumber(shard_interval_seconds) or fallback)
+end
+
+local function resolve_shard_count(interval_seconds, shard_interval_seconds)
+  local cycle_interval = math.max(1, tonumber(interval_seconds) or 1)
+  local shard_interval = resolve_shard_interval(cycle_interval, shard_interval_seconds)
+  return math.max(1, math.ceil(cycle_interval / shard_interval))
+end
+
+local function next_shard_index(state, cursor_field, shard_count)
+  shard_count = math.max(1, tonumber(shard_count) or 1)
+  return (math.max(0, tonumber(state[cursor_field]) or 0)) % shard_count
+end
+
+local function advance_shard_cursor(state, cursor_field, shard_count)
+  shard_count = math.max(1, tonumber(shard_count) or 1)
+  state[cursor_field] = (next_shard_index(state, cursor_field, shard_count) + 1) % shard_count
+end
+
 local function pick_live_event_batch_count(state, cfg)
   local min_value = math.max(1, tonumber(cfg.live_event_batch_min) or 1)
   local max_value = math.max(min_value, tonumber(cfg.live_event_batch_max) or min_value)
@@ -160,10 +181,14 @@ function M.build_state(cfg, thread_id, con, opts)
   state.read_statements = 0
   state.last_statement_report_at = now_seconds
   state.last_swap_emit_at = now_seconds - 1
-  state.last_candle_refresh_at = now_seconds - math.max(1, tonumber(cfg.live_candle_refresh_interval_sec) or 300)
-  state.last_pool_stats_refresh_at = now_seconds - math.max(1, tonumber(cfg.live_pool_stats_refresh_interval_sec) or 30)
-  state.last_event_refresh_at = now_seconds - math.max(1, tonumber(cfg.live_event_refresh_interval_sec) or 60)
+  state.last_candle_refresh_at = now_seconds
+  state.last_candle_shard_at = now_seconds
+  state.last_pool_stats_refresh_at = now_seconds
+  state.last_pool_stats_shard_at = now_seconds
+  state.last_event_refresh_at = now_seconds
   state.last_retention_check_at = now_seconds
+  state.candle_shard_cursor = 0
+  state.pool_stats_shard_cursor = 0
 
   return state
 end
@@ -189,17 +214,71 @@ function M.dispatch_write(con, cfg, state, deps)
     return counts
   end
 
-  if scheduled_due(now_seconds, state.last_candle_refresh_at, cfg.live_candle_refresh_interval_sec) then
-    counts.candle_rows = history_mod.append_recent_candles(con, cfg, state, cfg.live_candle_active_pool_count) or 0
+  local candle_shard_interval = resolve_shard_interval(
+    cfg.live_candle_refresh_interval_sec,
+    cfg.live_candle_shard_interval_sec
+  )
+  if scheduled_due(
+    now_seconds,
+    state.last_candle_shard_at or state.last_candle_refresh_at,
+    candle_shard_interval
+  ) then
+    local candle_shard_count = resolve_shard_count(
+      cfg.live_candle_refresh_interval_sec,
+      cfg.live_candle_shard_interval_sec
+    )
+    local candle_shard_index = next_shard_index(state, "candle_shard_cursor", candle_shard_count)
+    if history_mod.append_recent_candles_shard then
+      counts.candle_rows = history_mod.append_recent_candles_shard(
+        con,
+        cfg,
+        state,
+        cfg.live_candle_active_pool_count,
+        candle_shard_count,
+        candle_shard_index
+      ) or 0
+    else
+      counts.candle_rows = history_mod.append_recent_candles(
+        con,
+        cfg,
+        state,
+        cfg.live_candle_active_pool_count
+      ) or 0
+    end
     if counts.candle_rows > 0 then
       counts.write_statements = counts.write_statements + 2
     end
+    advance_shard_cursor(state, "candle_shard_cursor", candle_shard_count)
+    state.last_candle_shard_at = now_seconds
     state.last_candle_refresh_at = now_seconds
   end
 
-  if scheduled_due(now_seconds, state.last_pool_stats_refresh_at, cfg.live_pool_stats_refresh_interval_sec) then
-    counts.pool_stats_rows = derive_mod.upsert_live_pool_stats(con, cfg, state) or 0
+  local pool_stats_shard_interval = resolve_shard_interval(
+    cfg.live_pool_stats_refresh_interval_sec,
+    cfg.live_pool_stats_shard_interval_sec
+  )
+  if scheduled_due(
+    now_seconds,
+    state.last_pool_stats_shard_at or state.last_pool_stats_refresh_at,
+    pool_stats_shard_interval
+  ) then
+    local pool_stats_shard_count = resolve_shard_count(
+      cfg.live_pool_stats_refresh_interval_sec,
+      cfg.live_pool_stats_shard_interval_sec
+    )
+    local pool_stats_shard_index = next_shard_index(state, "pool_stats_shard_cursor", pool_stats_shard_count)
+    if derive_mod.upsert_live_pool_stats_shard then
+      counts.pool_stats_rows = derive_mod.upsert_live_pool_stats_shard(
+        con,
+        pool_stats_shard_index,
+        pool_stats_shard_count
+      ) or 0
+    else
+      counts.pool_stats_rows = derive_mod.upsert_live_pool_stats(con, cfg, state) or 0
+    end
     counts.write_statements = counts.write_statements + 1
+    advance_shard_cursor(state, "pool_stats_shard_cursor", pool_stats_shard_count)
+    state.last_pool_stats_shard_at = now_seconds
     state.last_pool_stats_refresh_at = now_seconds
   end
 

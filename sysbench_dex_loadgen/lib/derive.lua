@@ -51,6 +51,121 @@ local function format_usd(value)
   return string.format("$%.2f", tonumber(value) or 0)
 end
 
+local function trim_trailing_zeroes(text)
+  local out = tostring(text or "")
+  out = out:gsub("(%..-)0+$", "%1")
+  out = out:gsub("%.0+$", "")
+  out = out:gsub("%.$", "")
+  return out
+end
+
+local function format_compact_number(value)
+  local numeric = tonumber(value) or 0
+  local abs_value = math.abs(numeric)
+  local suffix = ""
+  local divisor = 1
+
+  if abs_value >= 1000000000 then
+    suffix = "B"
+    divisor = 1000000000
+  elseif abs_value >= 1000000 then
+    suffix = "M"
+    divisor = 1000000
+  elseif abs_value >= 1000 then
+    suffix = "K"
+    divisor = 1000
+  end
+
+  local scaled = numeric / divisor
+  local precision = 0
+  if divisor > 1 and math.abs(scaled) < 100 then
+    precision = 1
+  elseif divisor == 1 and math.abs(scaled) < 100 then
+    precision = 1
+  end
+
+  return trim_trailing_zeroes(string.format("%." .. tostring(precision) .. "f", scaled)) .. suffix
+end
+
+local function format_compact_usd(value)
+  return "$" .. format_compact_number(value)
+end
+
+local function normalize_trade_side(side)
+  local text = tostring(side or ""):lower()
+  if text == "buy" or text == "sell" then
+    return text
+  end
+  return "swap"
+end
+
+local function trade_verb(side)
+  local normalized = normalize_trade_side(side)
+  if normalized == "buy" then
+    return "bought"
+  end
+  if normalized == "sell" then
+    return "sold"
+  end
+  return "swapped"
+end
+
+local function swap_subject(event_type)
+  if event_type == "whale" then
+    return "whale"
+  end
+  if event_type == "smart_money" then
+    return "smart money"
+  end
+  if event_type == "large_trade" then
+    return "large trader"
+  end
+  return nil
+end
+
+local function trade_token_symbol(row)
+  return row.token_base_symbol or row.token_quote_symbol or "token"
+end
+
+local function estimate_trade_token_amount(row)
+  local usd_value = tonumber((row or {}).usd_value) or 0
+  local price_usd = tonumber((row or {}).price_usd) or 0
+  if price_usd <= 0 then
+    return nil
+  end
+  return usd_value / price_usd
+end
+
+local function is_smart_money_trade(row)
+  local amount = tonumber((row or {}).usd_value) or 0
+  return tostring((row or {}).label or "") == "smart_money"
+    and normalize_trade_side((row or {}).side) == "buy"
+    and amount >= 5000
+end
+
+local function is_whale_trade(row)
+  local amount = tonumber((row or {}).usd_value) or 0
+  return amount >= 10000 and not is_smart_money_trade(row)
+end
+
+local function is_large_trade(row)
+  local amount = tonumber((row or {}).usd_value) or 0
+  return amount >= 2000 and not is_smart_money_trade(row) and not is_whale_trade(row)
+end
+
+local function classify_swap_event(row)
+  if is_smart_money_trade(row) then
+    return "smart_money", "medium"
+  end
+  if is_whale_trade(row) then
+    return "whale", "high"
+  end
+  if is_large_trade(row) then
+    return "large_trade", "medium"
+  end
+  return "swap", "low"
+end
+
 local function copy_and_sort(rows, comparator)
   local out = {}
   for index, row in ipairs(rows or {}) do
@@ -226,36 +341,25 @@ local function compute_event_quotas(event_count)
 end
 
 local function build_swap_description(event_type, row, ordinal)
-  local pair = pair_name(row)
-  local amount = format_usd(row.usd_value)
-  local wallet = short_wallet(row.trader_wallet)
-  local side = tostring(row.side or "swap")
-  local side_label = side == "buy" and "buy-side" or side == "sell" and "sell-side" or "swap"
-  local templates = {
-    swap = {
-      "%s flow on %s via %s from %s worth %s.",
-      "%s trade on %s via %s from %s, notional %s.",
-      "%s order on %s through %s from %s worth %s.",
-    },
-    large_trade = {
-      "Large %s order on %s via %s from %s worth %s.",
-      "High-value %s on %s via %s from %s for %s.",
-      "%s size moved on %s via %s from %s worth %s.",
-    },
-    whale = {
-      "Whale alert: %s on %s via %s from %s worth %s.",
-      "Whale flow %s on %s via %s from %s worth %s.",
-      "Large wallet trade %s on %s via %s from %s worth %s.",
-    },
-    smart_money = {
-      "Smart money %s on %s via %s from %s worth %s.",
-      "Tracked wallet flow %s on %s via %s from %s worth %s.",
-      "Signal wallet trade %s on %s via %s from %s worth %s.",
-    },
-  }
-  local choices = templates[event_type] or templates.swap
-  local template = choices[((ordinal - 1) % #choices) + 1]
-  return string.format(template, side_label, pair, row.dex or "unknown", wallet, amount)
+  local actor = swap_subject(event_type)
+  local verb = trade_verb((row or {}).side)
+  local dex = row.dex or "unknown"
+  local usd_amount = format_compact_usd((row or {}).usd_value)
+  local token_symbol = trade_token_symbol(row)
+  local token_amount = estimate_trade_token_amount(row)
+  local token_phrase
+
+  if token_amount and token_amount > 0 then
+    token_phrase = string.format("%s %s", format_compact_number(token_amount), token_symbol)
+  else
+    token_phrase = pair_name(row)
+  end
+
+  if actor then
+    return string.format("%s %s %s %s via %s", actor, verb, token_phrase, usd_amount, dex)
+  end
+
+  return string.format("%s %s %s via %s", verb, token_phrase, usd_amount, dex)
 end
 
 local function build_pool_description(event_type, row, ordinal)
@@ -305,7 +409,29 @@ local function flush_event_batch(con, batch)
   )
 end
 
-local POOL_STATS_UPSERT_SQL = [[
+local function shard_predicate_sql(expression, shard_index, shard_count)
+  local normalized_count = math.max(1, tonumber(shard_count) or 1)
+  if normalized_count <= 1 then
+    return nil
+  end
+  local normalized_index = (math.max(0, tonumber(shard_index) or 0)) % normalized_count
+  return string.format("MOD(CRC32(%s), %d) = %d", expression, normalized_count, normalized_index)
+end
+
+local function build_pool_stats_upsert_sql(shard_index, shard_count)
+  local pool_predicate = shard_predicate_sql("p.address", shard_index, shard_count)
+  local swap_predicate = shard_predicate_sql("st.pool_address", shard_index, shard_count)
+  local pool_where = ""
+  local swap_where = ""
+
+  if pool_predicate then
+    pool_where = "\n  WHERE " .. pool_predicate
+  end
+  if swap_predicate then
+    swap_where = "\n      AND " .. swap_predicate
+  end
+
+  return [[
   REPLACE INTO pool_stats_live
     (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
   SELECT
@@ -331,11 +457,26 @@ local POOL_STATS_UPSERT_SQL = [[
     WHERE st.timestamp >= COALESCE(
       (SELECT MAX(timestamp) FROM swap_transactions),
       0
-    ) - 86400000
+    ) - 86400000]] .. swap_where .. [[
     GROUP BY st.pool_address
   ) agg
-    ON agg.pool_address = p.address
-]]
+    ON agg.pool_address = p.address]] .. pool_where
+end
+
+local function build_pool_stats_count_sql(shard_index, shard_count)
+  local predicate = shard_predicate_sql("address", shard_index, shard_count)
+  if not predicate then
+    return "SELECT COUNT(*) FROM pool_stats_live"
+  end
+
+  return [[
+    SELECT COUNT(*)
+    FROM (
+      SELECT pool_address AS address
+      FROM pool_stats_live
+    ) stats
+    WHERE ]] .. predicate
+end
 
 function M.seed_wallet_profiles(con, cfg)
   con:query("DELETE FROM wallet_profiles")
@@ -411,14 +552,18 @@ end
 
 function M.seed_pool_stats(con)
   con:query("DELETE FROM pool_stats_live")
-  con:query(POOL_STATS_UPSERT_SQL)
+  con:query(build_pool_stats_upsert_sql())
 
   return con:query_row("SELECT COUNT(*) FROM pool_stats_live")
 end
 
 function M.upsert_live_pool_stats(con)
-  con:query(POOL_STATS_UPSERT_SQL)
-  return tonumber(con:query_row("SELECT COUNT(*) FROM pool_stats_live")) or 0
+  return M.upsert_live_pool_stats_shard(con, 0, 1)
+end
+
+function M.upsert_live_pool_stats_shard(con, shard_index, shard_count)
+  con:query(build_pool_stats_upsert_sql(shard_index, shard_count))
+  return tonumber(con:query_row(build_pool_stats_count_sql(shard_index, shard_count))) or 0
 end
 
 function M.seed_events(con, cfg)
@@ -444,7 +589,8 @@ function M.seed_events(con, cfg)
         wp.label,
         p.token_base_symbol,
         p.token_quote_symbol,
-        p.liquidity_usd
+        p.liquidity_usd,
+        p.price_usd
       FROM swap_transactions st
       LEFT JOIN wallet_profiles wp ON wp.address = st.trader_wallet
       LEFT JOIN pools p ON p.address = st.pool_address
@@ -462,11 +608,13 @@ function M.seed_events(con, cfg)
       "token_base_symbol",
       "token_quote_symbol",
       "liquidity_usd",
+      "price_usd",
     },
     {
       timestamp = true,
       usd_value = true,
       liquidity_usd = true,
+      price_usd = true,
     }
   )
 
@@ -508,10 +656,10 @@ function M.seed_events(con, cfg)
 
   local ordinary_swaps = swaps
   local large_trade_swaps = filter_rows(swaps, function(row)
-    return (tonumber(row.usd_value) or 0) >= 500
+    return is_large_trade(row)
   end)
   local whale_swaps = filter_rows(swaps, function(row)
-    return (tonumber(row.usd_value) or 0) >= 2000
+    return is_whale_trade(row)
   end)
   if #whale_swaps == 0 then
     whale_swaps = copy_and_sort(swaps, function(left, right)
@@ -519,16 +667,16 @@ function M.seed_events(con, cfg)
     end)
   end
   local smart_money_swaps = filter_rows(swaps, function(row)
-    return row.label == "smart_money"
+    return is_smart_money_trade(row)
   end)
   if #smart_money_swaps == 0 then
     smart_money_swaps = filter_rows(swaps, function(row)
       local amount = tonumber(row.usd_value) or 0
-      return amount >= 500 and amount < 5000 and row.label ~= "whale"
+      return amount >= 5000 and normalize_trade_side(row.side) == "buy"
     end)
   end
   if #smart_money_swaps == 0 then
-    smart_money_swaps = ordinary_swaps
+    smart_money_swaps = whale_swaps
   end
 
   local quotas = compute_event_quotas(event_count)
@@ -600,10 +748,10 @@ function M.seed_events(con, cfg)
     end
 
     local amount = tonumber(row.usd_value) or 0
-    local severity = "low"
+    local _, severity = classify_swap_event(row)
     if category == "whale" then
       severity = "high"
-    elseif category == "large_trade" or category == "smart_money" or amount >= 1500 then
+    elseif category == "smart_money" or category == "large_trade" then
       severity = "medium"
     end
 
@@ -734,7 +882,8 @@ function M.append_live_events(con, cfg, _, event_count)
         wp.label,
         p.token_base_symbol,
         p.token_quote_symbol,
-        p.liquidity_usd
+        p.liquidity_usd,
+        p.price_usd
       FROM swap_transactions st
       LEFT JOIN wallet_profiles wp ON wp.address = st.trader_wallet
       LEFT JOIN pools p ON p.address = st.pool_address
@@ -752,11 +901,13 @@ function M.append_live_events(con, cfg, _, event_count)
       "token_base_symbol",
       "token_quote_symbol",
       "liquidity_usd",
+      "price_usd",
     },
     {
       timestamp = true,
       usd_value = true,
       liquidity_usd = true,
+      price_usd = true,
     }
   )
 
@@ -794,10 +945,39 @@ function M.append_live_events(con, cfg, _, event_count)
 
   local batch = {}
   local inserted = 0
+  local eligible_swaps = {}
+  local swap_cursor = 1
+  local pool_cursor = 1
+
+  for _, row in ipairs(swaps) do
+    local event_type, severity = classify_swap_event(row)
+    if event_type ~= "swap" then
+      eligible_swaps[#eligible_swaps + 1] = {
+        row = row,
+        event_type = event_type,
+        severity = severity,
+      }
+    end
+  end
+
   for ordinal = 1, event_count do
     local event
-    if (#pools > 0) and ((#swaps == 0) or ((ordinal % 5) == 0)) then
-      local pool = pools[((ordinal - 1) % #pools) + 1]
+    if #eligible_swaps > 0 and (swap_cursor <= #eligible_swaps or #pools == 0) then
+      local selected = eligible_swaps[((swap_cursor - 1) % #eligible_swaps) + 1]
+      local row = selected.row
+      event = {
+        event_type = selected.event_type,
+        severity = selected.severity,
+        description = build_swap_description(selected.event_type, row, ordinal),
+        timestamp = (epoch.normalize_epoch_ms(row.timestamp) or epoch.seconds_to_ms(os.time())) + ordinal,
+        pool_address = row.pool_address,
+        dex = row.dex,
+        trader_wallet = row.trader_wallet,
+        usd_value = tonumber(row.usd_value) or 0,
+      }
+      swap_cursor = swap_cursor + 1
+    elseif #pools > 0 then
+      local pool = pools[((pool_cursor - 1) % #pools) + 1]
       local event_type = ((ordinal % 2) == 0) and "liquidity_add" or "new_pool"
       event = {
         event_type = event_type,
@@ -809,21 +989,11 @@ function M.append_live_events(con, cfg, _, event_count)
         trader_wallet = nil,
         usd_value = tonumber(pool.liquidity_usd) or 0,
       }
+      pool_cursor = pool_cursor + 1
     else
       local row = swaps[((ordinal - 1) % math.max(1, #swaps)) + 1]
-      local event_type = "swap"
-      local severity = "low"
+      local event_type, severity = classify_swap_event(row)
       local amount = tonumber(row.usd_value) or 0
-      if amount >= 2000 then
-        event_type = "whale"
-        severity = "high"
-      elseif amount >= 500 then
-        event_type = "large_trade"
-        severity = "medium"
-      elseif tostring(row.label or "") == "smart_money" then
-        event_type = "smart_money"
-        severity = "medium"
-      end
       event = {
         event_type = event_type,
         severity = severity,
