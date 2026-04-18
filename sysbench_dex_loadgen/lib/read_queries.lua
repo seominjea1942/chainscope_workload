@@ -29,11 +29,17 @@ local function sql_console_aggregation(con, _, cfg)
   local now_ms = epoch.seconds_to_ms(os.time())
   local since_ms = now_ms - (60 * 60 * 1000)
 
+  -- Note: dropped COUNT(DISTINCT st.trader_wallet) in favour of the
+  -- cheaper buy/sell breakdown. Under concurrent load (N>=5) the
+  -- per-query DISTINCT hash-sets on trader_wallet caused TiFlash MPP
+  -- workers to exceed their memory limit and OOM. See PR for
+  -- benchmark numbers.
   local result = con:query(string.format(
     "SELECT p.dex, " ..
       "COUNT(*) AS txn_count, " ..
       "SUM(st.usd_value) AS volume_usd, " ..
-      "COUNT(DISTINCT st.trader_wallet) AS unique_wallets " ..
+      "SUM(CASE WHEN st.side='buy'  THEN 1 ELSE 0 END) AS buys, " ..
+      "SUM(CASE WHEN st.side='sell' THEN 1 ELSE 0 END) AS sells " ..
       "FROM swap_transactions st " ..
       "JOIN pools p ON p.address = st.pool_address " ..
       "WHERE st.timestamp >= %d " ..
