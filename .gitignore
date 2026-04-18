@@ -25,4 +25,4 @@ __pycache__/
 *.pyc
 
 # Snapshot builder ephemeral outputs (keep .gitkeep)
-snapshot_builder/output/*/
+# snapshot_builder/output/*/
