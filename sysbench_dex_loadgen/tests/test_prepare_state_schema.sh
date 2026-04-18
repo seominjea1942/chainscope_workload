@@ -20,3 +20,9 @@ mysql --host=127.0.0.1 --port=4000 --user=root "$db" -Nse \
 
 mysql --host=127.0.0.1 --port=4000 --user=root "$db" -Nse \
   "SHOW TABLES LIKE 'prepare_shard_progress'" | grep -q '^prepare_shard_progress$'
+
+mysql --host=127.0.0.1 --port=4000 --user=root "$db" -Nse \
+  "SHOW TABLES LIKE 'prepare_append_shard_leases'" | grep -q '^prepare_append_shard_leases$'
+
+mysql --host=127.0.0.1 --port=4000 --user=root "$db" -Nse \
+  "SHOW TABLES LIKE 'prepare_append_swap_batches'" | grep -q '^prepare_append_swap_batches$'

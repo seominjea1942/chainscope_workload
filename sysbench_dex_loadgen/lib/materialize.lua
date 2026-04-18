@@ -37,7 +37,7 @@ local function runtime_error_handler(err)
   return debug.traceback(render_runtime_error(err), 2)
 end
 
-local function is_retryable_materialize_error(err)
+local function is_retryable_materialize_error(err, stage)
   local message = render_runtime_error(err)
   if string.find(message, "2013", 1, true) ~= nil and
       string.find(message, "Lost connection to MySQL server during query", 1, true) ~= nil then
@@ -49,8 +49,21 @@ local function is_retryable_materialize_error(err)
     return true
   end
 
-  return string.find(message, "1105", 1, true) ~= nil and
-    string.find(string.lower(message), "lock wait timeout", 1, true) ~= nil
+  local lower_message = string.lower(message)
+  if string.find(message, "1105", 1, true) ~= nil and
+      string.find(lower_message, "lock wait timeout", 1, true) ~= nil then
+    return true
+  end
+
+  if tostring(stage) == "snapshot" and
+      (string.find(message, "1105", 1, true) ~= nil or string.find(message, "8175", 1, true) ~= nil) and
+      (string.find(lower_message, "memory limit", 1, true) ~= nil or
+       string.find(lower_message, "tiflashexception", 1, true) ~= nil or
+       string.find(lower_message, "mpp stream", 1, true) ~= nil) then
+    return true
+  end
+
+  return false
 end
 
 local function checkpoint_status_map(con, cfg, deps)
@@ -208,7 +221,7 @@ function M.run(con, cfg, deps)
     local snapshot = nil
     if not stage_completed(stage_status, "vector_tables") or not stage_completed(stage_status, "auxiliary") then
       set_active_stage(runtime, "snapshot")
-      snapshot = merge_context(snapshot_mod.capture_materialize(con), cfg)
+      snapshot = merge_context(snapshot_mod.capture_materialize(con, cfg), cfg)
     end
 
     if not stage_completed(stage_status, "vector_tables") then
@@ -243,7 +256,7 @@ function M.run(con, cfg, deps)
       pcall(save_checkpoint, con, cfg, deps, runtime.active_stage, "failed")
     end
 
-    if retry_count < retry_limit and deps.reconnect and is_retryable_materialize_error(result) then
+    if retry_count < retry_limit and deps.reconnect and is_retryable_materialize_error(result, runtime.active_stage) then
       local retry_cfg = shallow_copy(cfg)
       retry_cfg._materialize_retry_count = retry_count + 1
 

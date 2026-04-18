@@ -108,6 +108,8 @@ local option_definitions = {
   ["shard-count"] = {"Total shard count", 1},
   ["shard-id"] = {"Current shard id", 0},
   ["insert-batch-size"] = {"Insert batch size", 500},
+  ["swap-append-initial-batch-size"] = {"Initial append claim batch size", 10000},
+  ["swap-append-min-batch-size"] = {"Minimum append claim batch size after retries", 1000},
   ["live-batch-size"] = {"Rows per live write batch", 100},
   ["live-swap-inserts-per-sec"] = {"Target live swap inserts per second", 8},
   ["live-swap-retention"] = {"Approximate swap row retention target", 10000000},
@@ -116,7 +118,9 @@ local option_definitions = {
   ["live-swap-retention-check-interval-sec"] = {"Seconds between swap retention checks", 60},
   ["live-candle-active-pool-count"] = {"Active pools refreshed each candle interval", 250},
   ["live-candle-refresh-interval-sec"] = {"Seconds between live candle refreshes", 300},
+  ["live-candle-shard-interval-sec"] = {"Seconds between live candle shard refreshes", 300},
   ["live-pool-stats-refresh-interval-sec"] = {"Seconds between pool_stats_live refreshes", 30},
+  ["live-pool-stats-shard-interval-sec"] = {"Seconds between pool_stats_live shard refreshes", 30},
   ["live-event-refresh-interval-sec"] = {"Seconds between live defi_events appends", 60},
   ["live-event-batch-min"] = {"Minimum live event rows per refresh", 5},
   ["live-event-batch-max"] = {"Maximum live event rows per refresh", 10},
@@ -149,6 +153,8 @@ local positive_only_options = {
   ["shard-count"] = true,
   ["embedding-batch-size"] = true,
   ["insert-batch-size"] = true,
+  ["swap-append-initial-batch-size"] = true,
+  ["swap-append-min-batch-size"] = true,
   ["live-batch-size"] = true,
   ["live-swap-inserts-per-sec"] = true,
   ["live-swap-retention"] = true,
@@ -157,7 +163,9 @@ local positive_only_options = {
   ["live-swap-retention-check-interval-sec"] = true,
   ["live-candle-active-pool-count"] = true,
   ["live-candle-refresh-interval-sec"] = true,
+  ["live-candle-shard-interval-sec"] = true,
   ["live-pool-stats-refresh-interval-sec"] = true,
+  ["live-pool-stats-shard-interval-sec"] = true,
   ["live-event-refresh-interval-sec"] = true,
   ["live-event-batch-min"] = true,
   ["live-event-batch-max"] = true,
@@ -270,6 +278,8 @@ function M.resolve()
     ["seed"] = "seed",
     ["embedding-batch-size"] = "embedding_batch_size",
     ["insert-batch-size"] = "insert_batch_size",
+    ["swap-append-initial-batch-size"] = "swap_append_initial_batch_size",
+    ["swap-append-min-batch-size"] = "swap_append_min_batch_size",
     ["live-batch-size"] = "live_batch_size",
     ["live-swap-inserts-per-sec"] = "live_swap_inserts_per_sec",
     ["live-swap-retention"] = "live_swap_retention",
@@ -278,7 +288,9 @@ function M.resolve()
     ["live-swap-retention-check-interval-sec"] = "live_swap_retention_check_interval_sec",
     ["live-candle-active-pool-count"] = "live_candle_active_pool_count",
     ["live-candle-refresh-interval-sec"] = "live_candle_refresh_interval_sec",
+    ["live-candle-shard-interval-sec"] = "live_candle_shard_interval_sec",
     ["live-pool-stats-refresh-interval-sec"] = "live_pool_stats_refresh_interval_sec",
+    ["live-pool-stats-shard-interval-sec"] = "live_pool_stats_shard_interval_sec",
     ["live-event-refresh-interval-sec"] = "live_event_refresh_interval_sec",
     ["live-event-batch-min"] = "live_event_batch_min",
     ["live-event-batch-max"] = "live_event_batch_max",
@@ -403,7 +415,9 @@ function M.validate(cfg)
   cfg.live_swap_retention_check_interval_sec = tonumber(cfg.live_swap_retention_check_interval_sec or option_definitions["live-swap-retention-check-interval-sec"][2])
   cfg.live_candle_active_pool_count = tonumber(cfg.live_candle_active_pool_count or option_definitions["live-candle-active-pool-count"][2])
   cfg.live_candle_refresh_interval_sec = tonumber(cfg.live_candle_refresh_interval_sec or option_definitions["live-candle-refresh-interval-sec"][2])
+  cfg.live_candle_shard_interval_sec = tonumber(cfg.live_candle_shard_interval_sec or option_definitions["live-candle-shard-interval-sec"][2])
   cfg.live_pool_stats_refresh_interval_sec = tonumber(cfg.live_pool_stats_refresh_interval_sec or option_definitions["live-pool-stats-refresh-interval-sec"][2])
+  cfg.live_pool_stats_shard_interval_sec = tonumber(cfg.live_pool_stats_shard_interval_sec or option_definitions["live-pool-stats-shard-interval-sec"][2])
   cfg.live_event_refresh_interval_sec = tonumber(cfg.live_event_refresh_interval_sec or option_definitions["live-event-refresh-interval-sec"][2])
   cfg.live_event_batch_min = tonumber(cfg.live_event_batch_min or option_definitions["live-event-batch-min"][2])
   cfg.live_event_batch_max = tonumber(cfg.live_event_batch_max or option_definitions["live-event-batch-max"][2])
@@ -421,6 +435,12 @@ function M.validate(cfg)
   assert(cfg.shard_count > 0, "shard-count must be > 0")
   assert(cfg.shard_id >= 0, "shard-id must be >= 0")
   assert(cfg.insert_batch_size > 0, "insert-batch-size must be > 0")
+  assert(cfg.swap_append_initial_batch_size > 0, "swap-append-initial-batch-size must be > 0")
+  assert(cfg.swap_append_min_batch_size > 0, "swap-append-min-batch-size must be > 0")
+  assert(
+    cfg.swap_append_min_batch_size <= cfg.swap_append_initial_batch_size,
+    "swap-append-min-batch-size must be <= swap-append-initial-batch-size"
+  )
   assert(cfg.live_batch_size > 0, "live-batch-size must be > 0")
   assert(cfg.live_swap_inserts_per_sec > 0, "live-swap-inserts-per-sec must be > 0")
   assert(cfg.live_swap_retention > 0, "live-swap-retention must be > 0")
@@ -429,7 +449,9 @@ function M.validate(cfg)
   assert(cfg.live_swap_retention_check_interval_sec > 0, "live-swap-retention-check-interval-sec must be > 0")
   assert(cfg.live_candle_active_pool_count > 0, "live-candle-active-pool-count must be > 0")
   assert(cfg.live_candle_refresh_interval_sec > 0, "live-candle-refresh-interval-sec must be > 0")
+  assert(cfg.live_candle_shard_interval_sec > 0, "live-candle-shard-interval-sec must be > 0")
   assert(cfg.live_pool_stats_refresh_interval_sec > 0, "live-pool-stats-refresh-interval-sec must be > 0")
+  assert(cfg.live_pool_stats_shard_interval_sec > 0, "live-pool-stats-shard-interval-sec must be > 0")
   assert(cfg.live_event_refresh_interval_sec > 0, "live-event-refresh-interval-sec must be > 0")
   assert(cfg.live_event_batch_min > 0, "live-event-batch-min must be > 0")
   assert(cfg.live_event_batch_max > 0, "live-event-batch-max must be > 0")
@@ -507,10 +529,14 @@ function M.print_summary(cfg)
   print(string.format("  token_embedding_mode: %s", cfg.token_embedding_mode))
   print(string.format("  history_hours: %d", cfg.history_hours))
   print(string.format("  candle_interval_min: %d", cfg.candle_interval_min))
+  print(string.format("  swap_append_initial_batch_size: %d", cfg.swap_append_initial_batch_size))
+  print(string.format("  swap_append_min_batch_size: %d", cfg.swap_append_min_batch_size))
   print(string.format("  live_swap_inserts_per_sec: %d", cfg.live_swap_inserts_per_sec))
   print(string.format("  live_swap_retention: %d", cfg.live_swap_retention))
   print(string.format("  live_candle_active_pool_count: %d", cfg.live_candle_active_pool_count))
+  print(string.format("  live_candle_shard_interval_sec: %d", cfg.live_candle_shard_interval_sec))
   print(string.format("  live_pool_stats_refresh_interval_sec: %d", cfg.live_pool_stats_refresh_interval_sec))
+  print(string.format("  live_pool_stats_shard_interval_sec: %d", cfg.live_pool_stats_shard_interval_sec))
   print(string.format("  live_event_refresh_interval_sec: %d", cfg.live_event_refresh_interval_sec))
   if cfg.catalog_path and cfg.catalog_path ~= "" then
     print(string.format("  catalog_path: %s", cfg.catalog_path))

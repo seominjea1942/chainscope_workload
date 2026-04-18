@@ -1105,3 +1105,264 @@ Results:
 ssh -i chainscope-deploy.pem -o StrictHostKeyChecking=no ubuntu@13.228.30.238 \
   'sudo systemctl start chainscope-live.service'
 ```
+
+## Retune And Restart Action
+
+Date: 2026-04-15
+Purpose: restart the live workload with a heavier sustained write path, keep the
+overall dataset near `2.1B` rows instead of backfilling toward `3B`, and verify
+that the service stays up continuously under the new tuning
+
+### 37. Patch the live scheduler so the first chunk does not immediately trigger heavy periodic refreshes
+
+Local files:
+
+- `sysbench_dex_loadgen/lib/live_workload.lua`
+- `sysbench_dex_loadgen/tests/test_live_workload_build_state.sh`
+
+Local verification:
+
+```bash
+bash sysbench_dex_loadgen/tests/test_live_workload_build_state.sh
+bash sysbench_dex_loadgen/tests/test_live_statement_ratio.sh
+bash sysbench_dex_loadgen/tests/test_live_workload_scheduler.sh
+```
+
+Results:
+
+- The live state builder now initializes:
+  - `last_candle_refresh_at = now`
+  - `last_pool_stats_refresh_at = now`
+  - `last_event_refresh_at = now`
+- This prevents the coordinator thread from starting a chunk by immediately
+  running the heaviest periodic write queries.
+- All three targeted local live-workload tests passed after the change.
+
+### 38. Sync the updated workload code to the EC2
+
+Command:
+
+```bash
+rsync -az \
+  -e 'ssh -i chainscope-deploy.pem -o StrictHostKeyChecking=no' \
+  --exclude '.git' \
+  --exclude 'record' \
+  --exclude '.last_monitor_dir' \
+  --exclude '.last_recover_dir' \
+  --exclude 'findings.md' \
+  --exclude 'progress.md' \
+  --exclude 'task_plan.md' \
+  /Users/yocha/workspace/pingcap/pov_projs/chainscope_workload/sysbench_dex_loadgen/ \
+  ubuntu@13.228.30.238:/home/ubuntu/chainscope_workload/sysbench_dex_loadgen/
+```
+
+Results:
+
+- The patched `live_workload.lua` was pushed to:
+  - `/home/ubuntu/chainscope_workload/sysbench_dex_loadgen/lib/live_workload.lua`
+
+### 39. Recalculate the retention ceiling for a `~2.1B` total-row target
+
+Command:
+
+```bash
+ssh -i chainscope-deploy.pem -o StrictHostKeyChecking=no ubuntu@13.228.30.238 \
+  'source /home/ubuntu/chainscope_workload/chainscope-live.env && \
+   mysql --comments -h "$MYSQL_HOST" -P "$MYSQL_PORT" \
+     -u "$MYSQL_USER" -p"***" -D "$MYSQL_DB" \
+     -Nse "SELECT
+             SUM(table_rows) AS total_rows,
+             SUM(CASE WHEN table_name = \"swap_transactions\" THEN table_rows ELSE 0 END) AS swap_rows,
+             SUM(CASE WHEN table_name <> \"swap_transactions\" THEN table_rows ELSE 0 END) AS non_swap_rows
+           FROM information_schema.tables
+           WHERE table_schema = DATABASE();"'
+```
+
+Results:
+
+- Fresh row-estimate baseline:
+  - total rows: `2,000,620,797`
+  - `swap_transactions`: `874,159,574`
+  - non-swap tables combined: `1,126,461,223`
+- To cap the total dataset near `2.1B`, the live workload was retuned to:
+  - `live-swap-retention = 973,538,777`
+- Important interpretation:
+  - rolling delete is now configured for a `~2.1B` ceiling
+  - because current `swap_transactions` is still below that ceiling, prune
+    checks are enabled but no immediate delete is expected yet
+
+### 40. Tune the live workload for a sustained write-heavy steady state
+
+Command summary:
+
+- Multiple short `timeout`-bounded `run.sh live` probes were run on the EC2 to
+  calibrate:
+  - `rate`
+  - `write-ratio`
+  - `live-batch-size`
+  - `live-swap-inserts-per-sec`
+  - periodic refresh intervals
+  - read-side weights
+- Heavy aggregation reads were tested and then removed from the final service
+  config because they caused queue build-up at this table size.
+
+Final chosen remote env:
+
+```text
+PROFILE=validation
+TOKEN_COUNT=5000
+POOL_COUNT=2000
+WALLET_COUNT=100000
+HISTORY_HOURS=720
+THREADS=4
+REPORT_INTERVAL=10
+CHUNK_SECONDS=3600
+EVENTS=0
+RATE=10
+WRITE_RATIO=74
+LIVE_BATCH_SIZE=5
+LIVE_SWAP_INSERTS_PER_SEC=70
+LIVE_SWAP_RETENTION=973538777
+LIVE_SWAP_RETENTION_SLACK=50000
+LIVE_SWAP_RETENTION_DELETE_BATCH_SIZE=50000
+LIVE_SWAP_RETENTION_CHECK_INTERVAL_SEC=300
+LIVE_CANDLE_ACTIVE_POOL_COUNT=150
+LIVE_CANDLE_REFRESH_INTERVAL_SEC=3600
+LIVE_POOL_STATS_REFRESH_INTERVAL_SEC=3600
+LIVE_EVENT_REFRESH_INTERVAL_SEC=3600
+LIVE_EVENT_BATCH_MIN=5
+LIVE_EVENT_BATCH_MAX=8
+READ_POOL_DETAIL_WEIGHT=30
+READ_TRENDING_WEIGHT=45
+READ_CANDLES_WEIGHT=15
+READ_SEARCH_WEIGHT=10
+READ_AGGREGATION_WEIGHT=0
+```
+
+Results:
+
+- This tuning preserved continuous execution without queue growth.
+- The swap path stayed in the requested sustained-write range:
+  - about `70 inserts/sec`
+- The final service uses a configured `write-ratio=74` because the *actual SQL
+  statement mix* settles slightly below the configured target after live write
+  batching and read dispatch are accounted for.
+
+Representative short-run observations from the calibration phase:
+
+- stable write-heavy probe:
+  - `read: 146`
+  - `write: 332`
+  - actual write share: about `69.46%`
+- aggregation-enabled probe:
+  - queue started building
+  - later 10s windows dropped to `qps: 0.00`
+  - therefore `READ_AGGREGATION_WEIGHT` was set to `0` in the final config
+
+### 41. Restart the service with the new config and verify steady execution
+
+Command:
+
+```bash
+ssh -i chainscope-deploy.pem -o StrictHostKeyChecking=no ubuntu@13.228.30.238 \
+  'sudo systemctl daemon-reload && \
+   sudo systemctl restart chainscope-live.service && \
+   sleep 25 && \
+   sudo systemctl --no-pager --full status chainscope-live.service && \
+   tail -n 80 /home/ubuntu/chainscope_workload/logs/live-$(date +%F).log'
+```
+
+Results:
+
+- `chainscope-live.service` returned to:
+  - `active (running)`
+- `systemctl is-enabled chainscope-live.service` remained:
+  - `enabled`
+- Active workload processes were present:
+  - `/bin/bash /home/ubuntu/chainscope_workload/run_live_supervisor.sh`
+  - `sysbench ... run_live.lua ...`
+- After the env-file rewrite, one transient supervisor restart occurred:
+  - `/home/ubuntu/chainscope_workload/run_live_supervisor.sh: line 16: MYSQL_HOST: unbound variable`
+- After the env file settled, the service restarted cleanly and stayed up.
+
+Fresh runtime observations from the running service:
+
+- Example sysbench samples:
+  - `[ 170s ] ... qps: 22.10 (r/w/o: 5.70/16.40/0.00)`
+  - `[ 220s ] ... qps: 22.30 (r/w/o: 7.00/15.30/0.00)`
+  - `[ 300s ] ... qps: 22.70 (r/w/o: 6.70/16.00/0.00)`
+  - `[ 330s ] ... qps: 22.20 (r/w/o: 6.60/15.60/0.00)`
+- Example coordinator statement-mix logs from the same running chunk:
+  - `LIVE_STATEMENT_MIX thread=0 write=723 read=278 write_ratio=72.23`
+  - `LIVE_STATEMENT_MIX thread=0 write=963 read=372 write_ratio=72.13`
+  - `LIVE_STATEMENT_MIX thread=0 write=1203 read=457 write_ratio=72.47`
+  - `LIVE_STATEMENT_MIX thread=0 write=1323 read=509 write_ratio=72.22`
+
+Interpretation:
+
+- The workload is up.
+- The workload is not draining or stalling:
+  - queue length stayed at `0` in the observed windows
+  - `err/s` stayed at `0.00`
+- The service is configured for continuous execution:
+  - `systemd` keeps the unit enabled
+  - the supervisor loops forever
+  - each `sysbench` chunk runs for `3600s`, then the supervisor starts the next
+    chunk automatically
+- The *actual emitted SQL mix* is now stably write-heavy and close to the
+  intended target:
+  - observed steady-state write share about `72%`
+
+### 42. Check that recent live swaps still favor the active pool set
+
+Command summary:
+
+- sampled the most recent live-generated swaps using `generation_key LIKE 'live:%'`
+- measured concentration across pool addresses
+
+Observed sample:
+
+- recent sampled live swaps: `1206`
+- distinct active pools in that sample: `1001`
+- rows attributed to top `10` pools in the sample: `41`
+- rows attributed to top `100` pools in the sample: `247`
+
+Interpretation:
+
+- The live stream is not evenly distributed across the full pool universe.
+- After lowering `POOL_COUNT` from `5000` to `2000`, the stream stays more
+  concentrated in the active pool set while still preserving diversity.
+
+## Current Runtime Shape
+
+- Service name: `chainscope-live.service`
+- Remote supervisor:
+  - `/home/ubuntu/chainscope_workload/run_live_supervisor.sh`
+- Remote env file:
+  - `/home/ubuntu/chainscope_workload/chainscope-live.env`
+- Log file:
+  - `/home/ubuntu/chainscope_workload/logs/live-2026-04-15.log`
+- Current live tuning:
+  - `threads=4`
+  - `events=0`
+  - `rate=10`
+  - configured `write-ratio=74`
+  - observed actual write ratio: about `72%`
+  - `live-batch-size=5`
+  - `live-swap-inserts-per-sec=70`
+  - `live-swap-retention=973538777`
+  - `live-swap-retention-slack=50000`
+  - `live-swap-retention-delete-batch-size=50000`
+  - `live-swap-retention-check-interval-sec=300`
+  - `live-candle-active-pool-count=150`
+  - `live-candle-refresh-interval-sec=3600`
+  - `live-pool-stats-refresh-interval-sec=3600`
+  - `live-event-refresh-interval-sec=3600`
+  - `pool-count=2000`
+  - `wallet-count=100000`
+  - read mix = `45 screener / 30 detail / 15 candles / 10 search / 0 aggregation`
+- Current operational reading:
+  - workload is active
+  - workload is enabled to restart on boot
+  - workload is running in long-lived chunks and will keep rolling forward
+    automatically

@@ -325,11 +325,7 @@ local function flush_swap_batch(con, batch)
   con:query(
     "INSERT INTO swap_transactions " ..
       "(generation_key, signature, timestamp, pool_address, dex, side, base_amount, quote_amount, usd_value, trader_wallet) VALUES " ..
-      table.concat(batch, ",") ..
-      " ON DUPLICATE KEY UPDATE " ..
-      "timestamp=VALUES(timestamp), dex=VALUES(dex), side=VALUES(side), " ..
-      "base_amount=VALUES(base_amount), quote_amount=VALUES(quote_amount), " ..
-      "usd_value=VALUES(usd_value), trader_wallet=VALUES(trader_wallet)"
+      table.concat(batch, ",")
   )
 end
 
@@ -426,6 +422,126 @@ function M.seed_price_history(con, pools, cfg)
   return inserted
 end
 
+function M.plan_swap_batch(pools, cfg)
+  local batch = {}
+  local signatures = {}
+  local seed = (tonumber(cfg.seed) or 0) + ((tonumber(cfg.shard_id) or 0) * 104729)
+  local resume_index = math.max(1, tonumber(cfg._swap_resume_index) or 1)
+  local resume_rng_state = tonumber(cfg._swap_resume_rng_state) or 0
+  local rng
+  if resume_rng_state > 0 then
+    rng = random.new(resume_rng_state)
+  else
+    assert(
+      resume_index == 1,
+      string.format(
+        "swap checkpoint missing rng_state for run-id=%s shard=%d resume_index=%d",
+        tostring(cfg.run_id),
+        tonumber(cfg.shard_id) or 0,
+        resume_index
+      )
+    )
+    rng = random.new(seed)
+  end
+  local target_pools = pools_for_generation(pools, cfg)
+
+  if #target_pools == 0 then
+    return {
+      rows = batch,
+      signatures = signatures,
+      count = 0,
+      next_rng_state = tonumber(rng.state) or 0,
+      next_swap_index = resume_index,
+    }
+  end
+
+  local pool_picker = random.build_weighted_picker(target_pools, function(pool)
+    return math.max(0.1, pool_activity_hint(pool)) * (1 + ((tonumber(pool.volume_24h) or 0) / 500000.0))
+  end)
+  local layout = wallet_layout(cfg)
+  local coverage_limit = math.min(layout.wallet_count, math.max(0, tonumber(cfg.swap_count) or 0))
+  local wallet_index_picker
+
+  local function ensure_wallet_index_picker()
+    if wallet_index_picker then
+      return wallet_index_picker
+    end
+
+    wallet_index_picker = build_weighted_wallet_index_picker(layout)
+    return wallet_index_picker
+  end
+  local end_epoch = aligned_end_epoch(cfg)
+  local start_epoch, _, total_candles = history_window(cfg, end_epoch)
+  local history_span = math.max(1, end_epoch - start_epoch)
+  local target_swaps = expected_swaps_for_shard(cfg)
+  local end_index = math.min(target_swaps, tonumber(cfg._swap_end_index) or target_swaps)
+
+  if resume_index > target_swaps or resume_index > end_index then
+    return {
+      rows = batch,
+      signatures = signatures,
+      count = 0,
+      next_rng_state = tonumber(rng.state) or 0,
+      next_swap_index = resume_index,
+    }
+  end
+
+  for index = resume_index, end_index do
+    local pool = pool_picker(rng)
+    local wallet
+    if index <= coverage_limit then
+      wallet = build_wallet(index, cfg, layout)
+    else
+      wallet = build_wallet(ensure_wallet_index_picker()(rng), cfg, layout)
+    end
+    local progress = rng:uniform()
+    local side = pick_trade_side(rng, wallet, pool, progress)
+    local candle_index = math.max(1, math.min(total_candles, math.floor(progress * math.max(1, total_candles - 1)) + 1))
+    local price_usd = price_shape(pool, progress, candle_index)
+    local usd_value = sample_trade_usd_value(rng, wallet, pool)
+    local fee_multiplier = 0.997
+    local base_amount
+    local quote_amount
+    local block_epoch = epoch.seconds_to_ms(start_epoch + math.floor(progress * history_span))
+
+    if side == "buy" then
+      quote_amount = usd_value
+      base_amount = (usd_value / math.max(price_usd, 0.00000001)) * fee_multiplier
+    else
+      base_amount = usd_value / math.max(price_usd, 0.00000001)
+      quote_amount = usd_value * fee_multiplier
+    end
+
+    base_amount = dataset_guardrails.normalize_swap_amount(base_amount)
+    quote_amount = dataset_guardrails.normalize_swap_amount(quote_amount)
+
+    local signature = make_swap_signature(cfg, index)
+    local generation_key = make_generation_key("sw", cfg, pool.address, index)
+    batch[#batch + 1] = string.format(
+      "(%s, %s, %d, %s, %s, %s, %.10f, %.10f, %.2f, %s)",
+      sql_quote(generation_key),
+      sql_quote(signature),
+      block_epoch,
+      sql_quote(pool.address),
+      sql_quote(pool.dex or reference.dex_names[1]),
+      sql_quote(side),
+      base_amount,
+      quote_amount,
+      usd_value,
+      sql_quote(wallet.address)
+    )
+    signatures[#signatures + 1] = signature
+  end
+
+  return {
+    rows = batch,
+    signatures = signatures,
+    count = #batch,
+    next_rng_state = tonumber(rng.state) or 0,
+    next_swap_index = end_index + 1,
+  }
+end
+
 function M.seed_swaps(con, pools, cfg)
   local inserted = 0
   local batch = {}
@@ -453,7 +569,7 @@ function M.seed_swaps(con, pools, cfg)
   local target_pools = pools_for_generation(pools, cfg)
 
   if #target_pools == 0 then
-    return 0
+    return 0, tonumber(rng.state) or 0, resume_index
   end
 
   local pool_picker = random.build_weighted_picker(target_pools, function(pool)
@@ -475,6 +591,30 @@ function M.seed_swaps(con, pools, cfg)
   local start_epoch, _, total_candles = history_window(cfg, end_epoch)
   local history_span = math.max(1, end_epoch - start_epoch)
   local target_swaps = expected_swaps_for_shard(cfg)
+  if cfg._swap_end_index ~= nil then
+    local plan = M.plan_swap_batch(pools, cfg)
+    if plan.count == 0 then
+      return 0, plan.next_rng_state, plan.next_swap_index
+    end
+
+    flush_swap_batch(con, plan.rows)
+    if checkpoint_callback then
+      local ok, err = pcall(checkpoint_callback, plan.next_swap_index, plan.next_rng_state)
+      if not ok then
+        local rendered_error = render_checkpoint_error(err)
+        local label = is_retryable_checkpoint_error(rendered_error) and "retryable" or "checkpoint"
+        io.stderr:write(string.format(
+          "WARN: ignored %s swap checkpoint failure for run-id=%s shard=%d next_swap_index=%d: %s\n",
+          label,
+          tostring(cfg.run_id),
+          tonumber(cfg.shard_id) or 0,
+          tonumber(plan.next_swap_index) or 0,
+          rendered_error
+        ))
+      end
+    end
+    return plan.count, plan.next_rng_state, plan.next_swap_index
+  end
 
   local function save_checkpoint(next_swap_index)
     if not checkpoint_callback then
@@ -505,7 +645,7 @@ function M.seed_swaps(con, pools, cfg)
   end
 
   if resume_index > target_swaps then
-    return 0
+    return 0, tonumber(rng.state) or 0, resume_index
   end
 
   for index = resume_index, target_swaps do
@@ -562,7 +702,29 @@ function M.seed_swaps(con, pools, cfg)
 
   flush_swap_batch(con, batch)
   save_checkpoint(target_swaps + 1)
-  return inserted
+  return inserted, tonumber(rng.state) or 0, target_swaps + 1
+end
+
+function M.count_existing_swap_signatures(con, signatures)
+  if not signatures or #signatures == 0 then
+    return 0
+  end
+
+  local total = 0
+  local chunk_size = 500
+  for start_index = 1, #signatures, chunk_size do
+    local chunk = {}
+    local end_index = math.min(#signatures, start_index + chunk_size - 1)
+    for index = start_index, end_index do
+      chunk[#chunk + 1] = sql_quote(signatures[index])
+    end
+    total = total + (tonumber(con:query_row(string.format(
+      "SELECT COUNT(*) FROM swap_transactions WHERE signature IN (%s)",
+      table.concat(chunk, ",")
+    ))) or 0)
+  end
+
+  return total
 end
 
 local function build_live_pools(cfg)
@@ -628,6 +790,26 @@ local function select_active_pools(state, count)
   for index = 1, target do
     pools[#pools + 1] = state.pools[index]
   end
+  return pools
+end
+
+local function select_active_pool_shard(state, total_count, shard_count, shard_index)
+  local source = select_active_pools(state, total_count)
+  if #source == 0 then
+    return {}
+  end
+
+  local effective_shard_count = math.max(1, math.min(#source, math.max(1, tonumber(shard_count) or 1)))
+  local effective_shard_index = (math.max(0, tonumber(shard_index) or 0)) % effective_shard_count
+  local rows_per_shard = math.max(1, math.ceil(#source / effective_shard_count))
+  local start_index = (effective_shard_index * rows_per_shard) + 1
+  local end_index = math.min(#source, start_index + rows_per_shard - 1)
+  local pools = {}
+
+  for index = start_index, end_index do
+    pools[#pools + 1] = source[index]
+  end
+
   return pools
 end
 
@@ -772,18 +954,11 @@ function M.append_recent_swaps(con, cfg, state)
   return #batch
 end
 
-function M.append_recent_candles(con, cfg, state, requested_pool_count)
+local function append_recent_candles_for_pools(con, cfg, state, pools)
   local interval_seconds = math.max(60, cfg.candle_interval_min * 60)
   local candle_epoch = os.time()
   local candle_start_epoch = candle_epoch - (candle_epoch % interval_seconds)
   local candle_start_epoch_ms = epoch.seconds_to_ms(candle_start_epoch)
-  local target_pool_count = math.max(1, tonumber(requested_pool_count) or state.candle_batch_size)
-  local pools
-  if target_pool_count > state.candle_batch_size then
-    pools = select_active_pools(state, target_pool_count)
-  else
-    pools = sample_unique_pools(state, target_pool_count)
-  end
   local values = {}
   local addresses = {}
 
@@ -826,6 +1001,23 @@ function M.append_recent_candles(con, cfg, state, requested_pool_count)
   )
 
   return #values
+end
+
+function M.append_recent_candles(con, cfg, state, requested_pool_count)
+  local target_pool_count = math.max(1, tonumber(requested_pool_count) or state.candle_batch_size)
+  local pools
+  if target_pool_count > state.candle_batch_size then
+    pools = select_active_pools(state, target_pool_count)
+  else
+    pools = sample_unique_pools(state, target_pool_count)
+  end
+
+  return append_recent_candles_for_pools(con, cfg, state, pools)
+end
+
+function M.append_recent_candles_shard(con, cfg, state, total_pool_count, shard_count, shard_index)
+  local pools = select_active_pool_shard(state, total_pool_count, shard_count, shard_index)
+  return append_recent_candles_for_pools(con, cfg, state, pools)
 end
 
 return M

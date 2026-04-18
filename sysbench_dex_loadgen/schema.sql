@@ -303,6 +303,39 @@ CREATE TABLE IF NOT EXISTS prepare_shard_checkpoints (
   PRIMARY KEY (`run_id`, `shard_id`, `phase`, `stage`)
 );
 
+CREATE TABLE IF NOT EXISTS prepare_append_shard_leases (
+  `run_id` varchar(64) NOT NULL,
+  `shard_id` int NOT NULL,
+  `owner_id` varchar(191) NOT NULL,
+  `lease_token` varchar(191) NOT NULL,
+  `lease_expires_at` timestamp NOT NULL,
+  `heartbeat_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`, `shard_id`),
+  KEY `idx_owner` (`owner_id`)
+);
+
+CREATE TABLE IF NOT EXISTS prepare_append_swap_batches (
+  `run_id` varchar(64) NOT NULL,
+  `shard_id` int NOT NULL,
+  `batch_start_seq` bigint NOT NULL,
+  `batch_end_seq` bigint NOT NULL,
+  `start_rng_state` bigint NOT NULL DEFAULT 0,
+  `next_rng_state` bigint DEFAULT NULL,
+  `status` varchar(16) NOT NULL,
+  `owner_id` varchar(191) DEFAULT NULL,
+  `lease_token` varchar(191) DEFAULT NULL,
+  `attempt` int NOT NULL DEFAULT 1,
+  `commit_mode` varchar(16) DEFAULT NULL,
+  `last_error` text DEFAULT NULL,
+  `claimed_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `committed_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`run_id`, `shard_id`, `batch_start_seq`),
+  KEY `idx_status` (`run_id`, `shard_id`, `status`, `batch_start_seq`)
+);
+
 CREATE TABLE IF NOT EXISTS prepare_materialize_checkpoints (
   `run_id` varchar(64) NOT NULL,
   `stage` varchar(32) NOT NULL,

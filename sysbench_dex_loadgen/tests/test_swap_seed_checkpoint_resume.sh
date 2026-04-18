@@ -39,6 +39,9 @@ end
 
 local function extract_values(sql)
   local values = sql:match("VALUES%s+(.+)%s+ON DUPLICATE KEY UPDATE")
+  if not values then
+    values = sql:match("VALUES%s+(.+)$")
+  end
   assert(values, "failed to extract VALUES clause")
   local rows = {}
   for row in values:gmatch("%b()") do

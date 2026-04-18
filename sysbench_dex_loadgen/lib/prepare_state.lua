@@ -97,6 +97,63 @@ local function build_run_config(cfg, manifest)
   return payload
 end
 
+local function decode_append_batch(row)
+  if not row then
+    return nil
+  end
+
+  return {
+    batch_start_seq = tonumber(row[1]) or 0,
+    batch_end_seq = tonumber(row[2]) or 0,
+    start_rng_state = tonumber(row[3]) or 0,
+    next_rng_state = tonumber(row[4]) or 0,
+    status = tostring(row[5] or ""),
+    owner_id = tostring(row[6] or ""),
+    lease_token = tostring(row[7] or ""),
+    attempt = tonumber(row[8]) or 0,
+    commit_mode = tostring(row[9] or ""),
+    last_error = row[10],
+  }
+end
+
+local function load_append_lease_row(con, cfg)
+  return query_single_row(con, string.format(
+    "SELECT run_id, shard_id, owner_id, lease_token, lease_expires_at, heartbeat_at " ..
+      "FROM prepare_append_shard_leases WHERE run_id = %s AND shard_id = %d LIMIT 1",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0
+  ))
+end
+
+local function ensure_append_lease_owner(con, cfg, lease)
+  local row = load_append_lease_row(con, cfg)
+  assert(row, string.format(
+    "append shard lease missing for run-id=%s shard=%d",
+    tostring(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0
+  ))
+
+  local owner_id = tostring(row[3] or "")
+  local lease_token = tostring(row[4] or "")
+  assert(
+    owner_id == tostring((lease or {}).owner_id) and lease_token == tostring((lease or {}).lease_token),
+    string.format(
+      "append shard lease lost for run-id=%s shard=%d",
+      tostring(run_id(cfg)),
+      tonumber(cfg.shard_id) or 0
+    )
+  )
+
+  return {
+    run_id = tostring(row[1] or ""),
+    shard_id = tonumber(row[2]) or 0,
+    owner_id = owner_id,
+    lease_token = lease_token,
+    lease_expires_at = row[5],
+    heartbeat_at = row[6],
+  }
+end
+
 local function assert_run_config_compatible(existing, payload)
   local differing = {}
   local existing_config = existing and existing.config or {}
@@ -187,6 +244,222 @@ function M.save_shard_checkpoint(con, cfg, stage, next_swap_index, rng_state)
   ))
 end
 
+function M.acquire_append_shard_lease(con, cfg, options)
+  local owner_id = tostring((options or {}).owner_id or "")
+  local lease_token = tostring((options or {}).lease_token or "")
+  local lease_ttl_sec = math.max(30, tonumber((options or {}).lease_ttl_sec) or 300)
+
+  assert(owner_id ~= "", "append shard lease owner_id is required")
+  assert(lease_token ~= "", "append shard lease lease_token is required")
+
+  con:query(string.format(
+    "INSERT INTO prepare_append_shard_leases " ..
+      "(run_id, shard_id, owner_id, lease_token, lease_expires_at, heartbeat_at) " ..
+      "VALUES (%s, %d, %s, %s, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL %d SECOND), CURRENT_TIMESTAMP) " ..
+      "ON DUPLICATE KEY UPDATE " ..
+      "owner_id = IF(lease_expires_at <= CURRENT_TIMESTAMP OR owner_id = %s, %s, owner_id), " ..
+      "lease_token = IF(lease_expires_at <= CURRENT_TIMESTAMP OR owner_id = %s, %s, lease_token), " ..
+      "lease_expires_at = IF(lease_expires_at <= CURRENT_TIMESTAMP OR owner_id = %s, " ..
+      "DATE_ADD(CURRENT_TIMESTAMP, INTERVAL %d SECOND), lease_expires_at), " ..
+      "heartbeat_at = IF(lease_expires_at <= CURRENT_TIMESTAMP OR owner_id = %s, CURRENT_TIMESTAMP, heartbeat_at)",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_quote(owner_id),
+    sql_quote(lease_token),
+    lease_ttl_sec,
+    sql_quote(owner_id),
+    sql_quote(owner_id),
+    sql_quote(owner_id),
+    sql_quote(lease_token),
+    sql_quote(owner_id),
+    lease_ttl_sec,
+    sql_quote(owner_id)
+  ))
+
+  return ensure_append_lease_owner(con, cfg, {
+    owner_id = owner_id,
+    lease_token = lease_token,
+  })
+end
+
+function M.renew_append_shard_lease(con, cfg, lease, options)
+  local lease_ttl_sec = math.max(30, tonumber((options or {}).lease_ttl_sec) or 300)
+  local current = ensure_append_lease_owner(con, cfg, lease)
+
+  con:query(string.format(
+    "UPDATE prepare_append_shard_leases SET " ..
+      "lease_expires_at = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL %d SECOND), " ..
+      "heartbeat_at = CURRENT_TIMESTAMP " ..
+      "WHERE run_id = %s AND shard_id = %d AND owner_id = %s AND lease_token = %s",
+    lease_ttl_sec,
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_quote(current.owner_id),
+    sql_quote(current.lease_token)
+  ))
+
+  return ensure_append_lease_owner(con, cfg, current)
+end
+
+function M.release_append_shard_lease(con, cfg, lease)
+  if not lease then
+    return
+  end
+
+  con:query(string.format(
+    "DELETE FROM prepare_append_shard_leases " ..
+      "WHERE run_id = %s AND shard_id = %d AND owner_id = %s AND lease_token = %s",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_quote(tostring(lease.owner_id or "")),
+    sql_quote(tostring(lease.lease_token or ""))
+  ))
+end
+
+function M.load_inflight_append_swap_batch(con, cfg)
+  return decode_append_batch(query_single_row(con, string.format(
+    "SELECT batch_start_seq, batch_end_seq, start_rng_state, COALESCE(next_rng_state, 0), " ..
+      "status, COALESCE(owner_id, ''), COALESCE(lease_token, ''), attempt, " ..
+      "COALESCE(commit_mode, ''), last_error " ..
+      "FROM prepare_append_swap_batches " ..
+      "WHERE run_id = %s AND shard_id = %d AND status = 'claimed' " ..
+      "ORDER BY batch_start_seq ASC LIMIT 1",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0
+  )))
+end
+
+function M.claim_next_append_swap_batch(con, cfg, lease, target_swaps, batch_size, initial_rng_state)
+  local active_lease = ensure_append_lease_owner(con, cfg, lease)
+  local last_row = query_single_row(con, string.format(
+    "SELECT batch_end_seq, COALESCE(next_rng_state, 0) FROM prepare_append_swap_batches " ..
+      "WHERE run_id = %s AND shard_id = %d AND status = 'committed' " ..
+      "ORDER BY batch_start_seq DESC LIMIT 1",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0
+  ))
+
+  local batch_start_seq = 1
+  local start_rng_state = tonumber(initial_rng_state) or 0
+  if last_row then
+    batch_start_seq = (tonumber(last_row[1]) or 0) + 1
+    start_rng_state = tonumber(last_row[2]) or 0
+  end
+
+  if batch_start_seq > (tonumber(target_swaps) or 0) then
+    return nil
+  end
+
+  local resolved_batch_size = math.max(1, tonumber(batch_size) or 1)
+  local batch_end_seq = math.min(tonumber(target_swaps) or 0, batch_start_seq + resolved_batch_size - 1)
+
+  con:query(string.format(
+    "INSERT INTO prepare_append_swap_batches " ..
+      "(run_id, shard_id, batch_start_seq, batch_end_seq, start_rng_state, status, owner_id, lease_token, attempt) " ..
+      "VALUES (%s, %d, %s, %s, %s, 'claimed', %s, %s, 1)",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_integer(batch_start_seq),
+    sql_integer(batch_end_seq),
+    sql_integer(start_rng_state),
+    sql_quote(active_lease.owner_id),
+    sql_quote(active_lease.lease_token)
+  ))
+
+  return {
+    batch_start_seq = batch_start_seq,
+    batch_end_seq = batch_end_seq,
+    start_rng_state = start_rng_state,
+    next_rng_state = 0,
+    status = "claimed",
+    owner_id = active_lease.owner_id,
+    lease_token = active_lease.lease_token,
+    attempt = 1,
+    commit_mode = "",
+    last_error = nil,
+  }
+end
+
+function M.shrink_append_swap_batch(con, cfg, lease, batch, new_end_seq, last_error)
+  local active_lease = ensure_append_lease_owner(con, cfg, lease)
+  local current = decode_append_batch(query_single_row(con, string.format(
+    "SELECT batch_start_seq, batch_end_seq, start_rng_state, COALESCE(next_rng_state, 0), " ..
+      "status, COALESCE(owner_id, ''), COALESCE(lease_token, ''), attempt, " ..
+      "COALESCE(commit_mode, ''), last_error " ..
+      "FROM prepare_append_swap_batches " ..
+      "WHERE run_id = %s AND shard_id = %d AND batch_start_seq = %s LIMIT 1",
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_integer((batch or {}).batch_start_seq)
+  )))
+
+  assert(current, string.format(
+    "append swap batch missing for run-id=%s shard=%d start=%s",
+    tostring(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    tostring((batch or {}).batch_start_seq)
+  ))
+  assert(current.status == "claimed", "append swap batch must remain claimed while shrinking")
+
+  local resolved_end_seq = math.max(current.batch_start_seq, tonumber(new_end_seq) or current.batch_end_seq)
+  local next_attempt = math.max(1, current.attempt + 1)
+
+  con:query(string.format(
+    "UPDATE prepare_append_swap_batches SET " ..
+      "batch_end_seq = %s, owner_id = %s, lease_token = %s, attempt = %d, last_error = %s " ..
+      "WHERE run_id = %s AND shard_id = %d AND batch_start_seq = %s AND status = 'claimed'",
+    sql_integer(resolved_end_seq),
+    sql_quote(active_lease.owner_id),
+    sql_quote(active_lease.lease_token),
+    next_attempt,
+    sql_quote(tostring(last_error or "")),
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_integer(current.batch_start_seq)
+  ))
+
+  current.batch_end_seq = resolved_end_seq
+  current.owner_id = active_lease.owner_id
+  current.lease_token = active_lease.lease_token
+  current.attempt = next_attempt
+  current.last_error = tostring(last_error or "")
+  return current
+end
+
+function M.mark_append_swap_batch_committed(con, cfg, lease, batch, commit_mode, next_rng_state)
+  local active_lease = ensure_append_lease_owner(con, cfg, lease)
+
+  con:query(string.format(
+    "UPDATE prepare_append_swap_batches SET " ..
+      "status = 'committed', owner_id = %s, lease_token = %s, commit_mode = %s, " ..
+      "next_rng_state = %s, committed_at = CURRENT_TIMESTAMP, last_error = NULL " ..
+      "WHERE run_id = %s AND shard_id = %d AND batch_start_seq = %s AND status = 'claimed'",
+    sql_quote(active_lease.owner_id),
+    sql_quote(active_lease.lease_token),
+    sql_quote(tostring(commit_mode or "direct")),
+    sql_integer(next_rng_state),
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_integer((batch or {}).batch_start_seq)
+  ))
+end
+
+function M.mark_append_swap_batch_indeterminate(con, cfg, lease, batch, last_error)
+  local active_lease = ensure_append_lease_owner(con, cfg, lease)
+
+  con:query(string.format(
+    "UPDATE prepare_append_swap_batches SET " ..
+      "status = 'indeterminate', owner_id = %s, lease_token = %s, last_error = %s " ..
+      "WHERE run_id = %s AND shard_id = %d AND batch_start_seq = %s AND status = 'claimed'",
+    sql_quote(active_lease.owner_id),
+    sql_quote(active_lease.lease_token),
+    sql_quote(tostring(last_error or "")),
+    sql_quote(run_id(cfg)),
+    tonumber(cfg.shard_id) or 0,
+    sql_integer((batch or {}).batch_start_seq)
+  ))
+end
+
 function M.load_materialize_checkpoints(con, cfg)
   local checkpoints = {}
   local checkpoint_where = string.format("run_id = %s", sql_quote(run_id(cfg)))
@@ -253,6 +526,81 @@ function M.load_run(con, cfg)
   }
 end
 
+local function expected_swap_rows_for_shard(total_swaps, shard_count, shard_id)
+  local expected_shards = math.max(1, tonumber(shard_count) or 0)
+  local swaps = math.max(0, tonumber(total_swaps) or 0)
+  local shard = math.max(0, tonumber(shard_id) or 0)
+  local base = math.floor(swaps / expected_shards)
+  local remainder = swaps % expected_shards
+  if shard < remainder then
+    return base + 1
+  end
+  return base
+end
+
+local function load_committed_append_rows_by_shard(con, run_id_value)
+  local rows_by_shard = {}
+  local result = con:query(string.format(
+    "SELECT shard_id, COALESCE(SUM(batch_end_seq - batch_start_seq + 1), 0) " ..
+      "FROM prepare_append_swap_batches " ..
+      "WHERE run_id = %s AND status = 'committed' GROUP BY shard_id",
+    sql_quote(run_id_value)
+  ))
+
+  each_result_row(result, function(row)
+    rows_by_shard[tonumber(row[1]) or 0] = tonumber(row[2]) or 0
+  end)
+
+  return rows_by_shard
+end
+
+local function append_ledger_ready_for_materialize(con, existing)
+  local total_swaps = tonumber(((existing or {}).config or {}).swap_count) or 0
+  if total_swaps <= 0 then
+    return false
+  end
+
+  local expected = math.max(1, tonumber((existing or {}).shard_count) or 0)
+  local live_leases = row_count(con, string.format(
+    "SELECT COUNT(*) FROM prepare_append_shard_leases WHERE run_id = %s",
+    sql_quote(existing.run_id)
+  ))
+  if live_leases ~= 0 then
+    return false
+  end
+
+  local outstanding_batches = row_count(con, string.format(
+    "SELECT COUNT(*) FROM prepare_append_swap_batches " ..
+      "WHERE run_id = %s AND status <> 'committed'",
+    sql_quote(existing.run_id)
+  ))
+  if outstanding_batches ~= 0 then
+    return false
+  end
+
+  local committed_rows_by_shard = load_committed_append_rows_by_shard(con, existing.run_id)
+  for shard_id = 0, expected - 1 do
+    local expected_rows = expected_swap_rows_for_shard(total_swaps, expected, shard_id)
+    local committed_rows = tonumber(committed_rows_by_shard[shard_id]) or 0
+    if committed_rows < expected_rows then
+      return false
+    end
+  end
+
+  return true
+end
+
+local function reconcile_materialize_ready_shards(con, existing)
+  local expected = math.max(1, tonumber((existing or {}).shard_count) or 0)
+  for shard_id = 0, expected - 1 do
+    M.mark_shard(con, {
+      run_id = existing.run_id,
+      shard_id = shard_id,
+      phase = "shard-prepare",
+    }, "completed")
+  end
+end
+
 function M.ensure_materialize_ready(con, cfg)
   local existing = M.load_run(con, cfg)
   assert(existing, string.format("prepare run not found for run-id=%s; run shard-prepare first", tostring(cfg.run_id)))
@@ -262,6 +610,14 @@ function M.ensure_materialize_ready(con, cfg)
     "SELECT COUNT(*) FROM prepare_shard_progress WHERE run_id = %s AND phase = 'shard-prepare' AND status = 'completed'",
     sql_quote(existing.run_id)
   ))) or 0
+
+  if completed ~= expected and append_ledger_ready_for_materialize(con, existing) then
+    reconcile_materialize_ready_shards(con, existing)
+    completed = tonumber(con:query_row(string.format(
+      "SELECT COUNT(*) FROM prepare_shard_progress WHERE run_id = %s AND phase = 'shard-prepare' AND status = 'completed'",
+      sql_quote(existing.run_id)
+    ))) or 0
+  end
 
   assert(
     completed == expected,

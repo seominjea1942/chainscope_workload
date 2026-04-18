@@ -6,12 +6,16 @@ local M = {}
 local BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 local SYMBOL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-local function stable_hash(text)
+local function stable_hash_with_params(text, multiplier, modulus)
   local hash = 0
   for index = 1, #text do
-    hash = (hash * 131 + text:byte(index)) % 2147483647
+    hash = (hash * multiplier + text:byte(index)) % modulus
   end
   return hash
+end
+
+local function stable_hash(text)
+  return stable_hash_with_params(text, 131, 2147483647)
 end
 
 local function base58_address(namespace, index, salt)
@@ -49,14 +53,21 @@ end
 
 function M.transaction_signature(namespace, salt)
   local key = string.format("tx:%s:%s", tostring(namespace or "tx"), tostring(salt or ""))
-  local seed = stable_hash(key)
-  local rng = random.new(math.max(seed, 1))
-  local length = 64 + (seed % 33)
   local chars = {}
+  local hash_specs = {
+    {multiplier = 131, modulus = 2147483647},
+    {multiplier = 137, modulus = 2147483629},
+    {multiplier = 149, modulus = 2147483587},
+    {multiplier = 163, modulus = 2147483563},
+  }
 
-  for position = 1, length do
-    local alphabet_index = rng:integer(1, #BASE58_ALPHABET)
-    chars[position] = BASE58_ALPHABET:sub(alphabet_index, alphabet_index)
+  for _, spec in ipairs(hash_specs) do
+    local seed = stable_hash_with_params(key, spec.multiplier, spec.modulus)
+    local rng = random.new(math.max(seed, 1))
+    for _ = 1, 22 do
+      local alphabet_index = rng:integer(1, #BASE58_ALPHABET)
+      chars[#chars + 1] = BASE58_ALPHABET:sub(alphabet_index, alphabet_index)
+    end
   end
 
   return table.concat(chars)
