@@ -442,10 +442,18 @@ local function build_pool_stats_upsert_sql(shard_index, shard_count)
     pool_where = "\n  WHERE " .. pool_predicate
   end
 
+  -- MEMORY_QUOTA(4096 MB): raises per-query memory limit from the 1 GiB
+  -- default. Production had whale pools (10k+ unique traders per pool)
+  -- in the 24h window, which pushed HashAgg's per-group DISTINCT state
+  -- + IndexJoin materialisation past the default 1 GiB ceiling roughly
+  -- every ~3 min, crashing the loadgen chunk with errno 8175. Measured
+  -- peak working set ~900 MiB on bench data, with variance across shards
+  -- and data growth. 4 GiB gives ~4x headroom and keeps the query under
+  -- TiDB server memory limits.
   return [[
   REPLACE INTO pool_stats_live
     (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
-  SELECT /*+ INL_JOIN(st) */
+  SELECT /*+ INL_JOIN(st), MEMORY_QUOTA(4096 MB) */
     p.address AS pool_address,
     COUNT(st.signature) AS txn_count_24h,
     COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
