@@ -1,0 +1,66 @@
+{
+  "builder_args": {
+    "db_host": "gateway01.ap-southeast-1.prod.aws.tidbcloud.com",
+    "db_name": "chainscope",
+    "exporter": "ad-hoc-sql-export",
+    "include_stub_tokens": false,
+    "preserve_raw_dex_casing": true,
+    "tables": [
+      "tokens",
+      "pools"
+    ]
+  },
+  "chain_id": "solana",
+  "counts": {
+    "pools": 2292,
+    "tokens": 1558
+  },
+  "digests": {
+    "catalog_pools.json": "sha256:596a59fb93e5dfc32aa3eb9ab2e92daf9797f8d39e1b5be4eb424097e6612d8a",
+    "catalog_tokens.json": "sha256:9d2bd6a6e6579dde984cb696ec79381e8d56fad28c34ab9f846ff84a830eefb0"
+  },
+  "generated_at": "2026-04-01T15:39:00Z",
+  "schema_version": "solana-dex-catalog.v1",
+  "seed_tokens": [
+    "2FPyTwcZLUg1MDrwsyoP4D6s1tM7hAkHYRjkNb5w6Pxk",
+    "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
+    "5mWhfEFyCcdWyT8CaSv2QCebt9V3Mt93W5sUfzTkpump",
+    "6TvnbWqYRs7jtDxXwKX75RwTQhq4NtkzgZog8HVW7J9x",
+    "6efxYC8VuVc3px2eM1wggK3rWGXFp9t6j5w4yiWoMBsY",
+    "9t9gnejBCGs9LWZVT6URSjXx5TVBtErY4SFAi7tdpump",
+    "AKEaq6PJSAXHvvuM6EmkXCpmyqdCHoffxfqoHZ3pptk6",
+    "ASu3EuDFjQoWLCq8oSBfbkYm9qcsssU4Hh8wvreGpump",
+    "B6kP3E7Hc3Am7Gs3NYKRu9CNxV5ybX7tyA91zXetLnw2",
+    "DRLNhjM7jusYFPF1qade1dBD1qhgds7oAfdKs51Vpump",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "ETHkw8B2JM2RTPHjSmjsSwkjoRjhPimSet6VvkZ4iAMx",
+    "ETHqqsRvW47U2XHAGDuFJGCYWS3rJknB773fBkxsaVc6",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+    "HcCsZfQAxS5r8CvbggPisyM5rSs4WBk3wYJ5FF1Lpump",
+    "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+    "So11111111111111111111111111111111111111112",
+    "SooEj828BSjtgTecBRkqBJ4oquc713yyFZqbCawawoN",
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",
+    "XXnNKv7vyJiWYWex9BULRa9GBguGKva1KU78t6yJeYq",
+    "ZeTHxfrCYKRJa3ncYSW5gSpexk42gCU3pCRpArc7vMS",
+    "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",
+    "jk1T35eWK41MBMM8AWoYVaNbjHEEQzMDetTsfnqpump",
+    "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+    "sokhCSmzutMPPuNcxG1j6gYLowgiM8mswjJu8FBYm5r",
+    "sosd5Q3DutGxMEaukBDmkPgsapMQz59jNjGWmhYcdTQ"
+  ],
+  "source_list": [
+    "chainscope-db"
+  ],
+  "thresholds": {
+    "export_mode": "strict-live-tokens-only",
+    "min_liquidity_usd": 0,
+    "min_volume_24h_usd": 0
+  },
+  "warnings": [
+    "225 tokens have no pool rows and will import as standalone token metadata only",
+    "260 tokens never appear as pool base assets, so their price seed falls back to quote/default heuristics",
+    "5 pools are missing pool_created_at; exporter fell back to snapshot_at for catalog pool timestamps",
+    "DEX label casing collisions detected for 8 normalized names; raw casing was preserved"
+  ]
+}
