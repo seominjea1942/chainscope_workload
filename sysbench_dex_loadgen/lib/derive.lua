@@ -419,48 +419,64 @@ local function shard_predicate_sql(expression, shard_index, shard_count)
 end
 
 local function build_pool_stats_upsert_sql(shard_index, shard_count)
+  -- Shard filter moved from swap_transactions to pools.
+  -- Previously: shard predicate MOD(CRC32(st.pool_address), N) = M inside the
+  -- aggregate subquery forced a full IndexRangeScan on idx_timestamp over
+  -- the 24h window (~28.5M rows for the current dataset), then discarded 90%
+  -- in a cop[tikv] Selection -- the post-scan CRC32 filter was the dominant
+  -- cost (Selection took ~1m14s in prod EXPLAIN ANALYZE).
+  --
+  -- Now: resolve shard on pools first (~12.9K rows of 129K per shard),
+  -- then INL_JOIN each pool to swap_transactions via idx_pool_time
+  -- (pool_address, timestamp) as a per-pool range seek. Same 24h window,
+  -- but swap_transactions actRows drops to ~2.9M (~10x less) and the
+  -- query completes in ~5.5s vs ~27s.
+  --
+  -- COUNT(*) -> COUNT(st.signature) so LEFT JOIN misses (pools with no
+  -- swap in window) count as 0 rather than 1. SUM(CASE ...)/ROUND() folded
+  -- into the final projection since the inner subquery is gone.
   local pool_predicate = shard_predicate_sql("p.address", shard_index, shard_count)
-  local swap_predicate = shard_predicate_sql("st.pool_address", shard_index, shard_count)
   local pool_where = ""
-  local swap_where = ""
 
   if pool_predicate then
     pool_where = "\n  WHERE " .. pool_predicate
   end
-  if swap_predicate then
-    swap_where = "\n      AND " .. swap_predicate
-  end
 
+  -- MEMORY_QUOTA(4096 MB): raises per-query memory limit from the 1 GiB
+  -- default. Production had whale pools (10k+ unique traders per pool)
+  -- in the 24h window, which pushed HashAgg's per-group DISTINCT state
+  -- + IndexJoin materialisation past the default 1 GiB ceiling roughly
+  -- every ~3 min, crashing the loadgen chunk with errno 8175. Measured
+  -- peak working set ~900 MiB on bench data, with variance across shards
+  -- and data growth. 4 GiB gives ~4x headroom and keeps the query under
+  -- TiDB server memory limits.
   return [[
   REPLACE INTO pool_stats_live
     (pool_address, txn_count_24h, unique_traders_24h, buy_count_24h, sell_count_24h, buy_sell_ratio, updated_at)
-  SELECT
+  SELECT /*+ INL_JOIN(st), MEMORY_QUOTA(4096 MB) */
     p.address AS pool_address,
-    COALESCE(agg.txn_count_24h, 0) AS txn_count_24h,
-    COALESCE(agg.unique_traders_24h, 0) AS unique_traders_24h,
-    COALESCE(agg.buy_count_24h, 0) AS buy_count_24h,
-    COALESCE(agg.sell_count_24h, 0) AS sell_count_24h,
+    COUNT(st.signature) AS txn_count_24h,
+    COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
+    SUM(CASE WHEN st.side = 'buy'  THEN 1 ELSE 0 END) AS buy_count_24h,
+    SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h,
     CASE
-      WHEN COALESCE(agg.sell_count_24h, 0) = 0 THEN COALESCE(agg.buy_count_24h, 0)
-      ELSE ROUND(agg.buy_count_24h / agg.sell_count_24h, 4)
+      WHEN SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) = 0
+        THEN SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END)
+      ELSE ROUND(
+        SUM(CASE WHEN st.side = 'buy'  THEN 1 ELSE 0 END) /
+        SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END),
+        4
+      )
     END AS buy_sell_ratio,
     UTC_TIMESTAMP() AS updated_at
   FROM pools p
-  LEFT JOIN (
-    SELECT
-      st.pool_address,
-      COUNT(*) AS txn_count_24h,
-      COUNT(DISTINCT st.trader_wallet) AS unique_traders_24h,
-      SUM(CASE WHEN st.side = 'buy' THEN 1 ELSE 0 END) AS buy_count_24h,
-      SUM(CASE WHEN st.side = 'sell' THEN 1 ELSE 0 END) AS sell_count_24h
-    FROM swap_transactions st
-    WHERE st.timestamp >= COALESCE(
-      (SELECT MAX(timestamp) FROM swap_transactions),
-      0
-    ) - 86400000]] .. swap_where .. [[
-    GROUP BY st.pool_address
-  ) agg
-    ON agg.pool_address = p.address]] .. pool_where
+  LEFT JOIN swap_transactions st
+    ON st.pool_address = p.address
+   AND st.timestamp >= COALESCE(
+     (SELECT MAX(timestamp) FROM swap_transactions),
+     0
+   ) - 86400000]] .. pool_where .. [[
+  GROUP BY p.address]]
 end
 
 local function build_pool_stats_count_sql(shard_index, shard_count)
