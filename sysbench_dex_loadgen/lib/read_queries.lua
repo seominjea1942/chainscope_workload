@@ -27,7 +27,12 @@ end
 -- Simulates a SQL-console-style analytical query across recent swaps.
 local function sql_console_aggregation(con, _, cfg)
   local now_ms = epoch.seconds_to_ms(os.time())
-  local since_ms = now_ms - (60 * 60 * 1000)
+  -- 5-minute window. Was 1h until 2026-04-26: continued data growth
+  -- after PR #13 reintroduced TiFlash memory pressure on the same
+  -- query (avg 12s under live concurrency, OOM at peak). Shrinking
+  -- the window cuts swap_transactions rows scanned ~12x while
+  -- preserving the "real-time DEX volume" demo narrative.
+  local since_ms = now_ms - (5 * 60 * 1000)
 
   -- Note: dropped COUNT(DISTINCT st.trader_wallet) in favour of the
   -- cheaper buy/sell breakdown. Under concurrent load (N>=5) the
